@@ -125,6 +125,47 @@ class TrackerBehaviourTest(unittest.TestCase):
             self.assertNotIn("rv", signup)
 
 
+    # --- async embed: calls queued by the stub before the tracker loaded ---
+
+    def test_queued_purchase_is_sent_after_a_late_load(self):
+        for build in self.each_build():
+            events = run(build, "queued")
+            (purchase,) = [e for e in events if e["n"] == "purchase"]
+            self.assertEqual((purchase["rv"], purchase["cur"], purchase["pm"]), (119800, "NOK", "vipps"))
+            self.assertEqual(purchase["it"], [{"n": "eSIM Europa 10 GB", "q": 2, "p": 59900}])
+            self.assertEqual(purchase["p"], "/")
+
+    def test_pageview_goes_first_then_the_queue_in_order(self):
+        for build in self.each_build():
+            names = [e["n"] for e in run(build, "queued")]
+            self.assertEqual(names, ["pageview", "purchase", "signup", "after-load"])
+
+    def test_privacy_signals_drop_the_queue(self):
+        """GPC/DNT: the queued purchase is never sent, and nothing else is either."""
+        for build in self.each_build():
+            for scenario in ("queued-gpc", "queued-dnt"):
+                with self.subTest(scenario=scenario):
+                    self.assertEqual(run(build, scenario), [])
+
+    def test_prerendered_page_replays_the_queue_after_activation(self):
+        for build in self.each_build():
+            events = run(build, "queued-prerender")
+            self.assertEqual(events[0], {"marker": "before-activation"})
+            self.assertEqual([e["n"] for e in events[1:]], ["pageview", "purchase", "signup"])
+
+    def test_malformed_queue_entries_are_skipped_without_throwing(self):
+        for build in self.each_build():
+            names = [e["n"] for e in run(build, "queued-malformed")]
+            self.assertEqual(names, ["pageview", "purchase", "signup"])
+            self.assertEqual([e["n"] for e in run(build, "queued-not-array")], ["pageview"])
+
+    def test_defer_without_stub_is_unchanged(self):
+        """No stub: exactly one pageview at load, and calls after load go out at once."""
+        for build in self.each_build():
+            self.assertEqual([e["n"] for e in run(build, "plain")], ["pageview"])
+            self.assertEqual([e["n"] for e in run(build, "custom")], ["pageview", "purchase", "signup"])
+
+
 if __name__ == "__main__":
     unittest.main()
 

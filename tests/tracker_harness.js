@@ -36,11 +36,11 @@ const history = {
 };
 
 if (scenario.startsWith("webdriver")) navigator.webdriver = true;
-if (scenario === "gpc" || scenario === "gpc-custom" || scenario === "webdriver-gpc") navigator.globalPrivacyControl = true;
-if (scenario === "dnt" || scenario === "webdriver-dnt") navigator.doNotTrack = "1";
+if (["gpc", "gpc-custom", "webdriver-gpc", "queued-gpc"].includes(scenario)) navigator.globalPrivacyControl = true;
+if (["dnt", "webdriver-dnt", "queued-dnt"].includes(scenario)) navigator.doNotTrack = "1";
 if (scenario === "dnt-off") navigator.doNotTrack = "0";
 if (scenario === "dnt-ms") navigator.msDoNotTrack = "1";
-if (scenario === "prerender") document.prerendering = true;
+if (scenario === "prerender" || scenario === "queued-prerender") document.prerendering = true;
 if (scenario === "utm") location.search = "?utm_source=nyhetsbrev&utm_medium=epost&email=ola@example.no";
 
 const sandbox = {
@@ -51,6 +51,26 @@ const sandbox = {
 sandbox.window = sandbox;
 if (scenario === "dnt-window") sandbox.doNotTrack = "1";
 vm.createContext(sandbox);
+
+// An async embed: the site's own code ran before the tracker had loaded. This is
+// the exact stub the embed docs give, followed by the site's early calls.
+const STUB = "window.sporlos=window.sporlos||function(){(window.sporlos.q=window.sporlos.q||[]).push(arguments)}";
+const PURCHASE = {
+  revenue: 1198, currency: "nok", payment: "vipps",
+  items: [{ name: "eSIM Europa 10 GB", qty: 2, price: 599 }],
+};
+if (scenario.startsWith("queued")) {
+  vm.runInContext(STUB, sandbox);
+  sandbox.sporlos("purchase", PURCHASE);
+  sandbox.sporlos("signup");
+  if (scenario === "queued-malformed") {
+    const q = sandbox.sporlos.q;
+    q.splice(1, 0, null, 7, {}, [], [{ toString() { throw new Error("boom"); } }]);
+  }
+}
+if (scenario === "queued-not-array") sandbox.sporlos = Object.assign(function () {}, { q: { length: 3 } });
+const stub = sandbox.sporlos;
+
 vm.runInContext(fs.readFileSync(file, "utf8"), sandbox);
 
 const go = (url) => sandbox.history.pushState({}, "", url);
@@ -72,6 +92,7 @@ switch (scenario) {
     fire(listeners.window, "pageshow", { persisted: true });
     break;
   case "prerender":
+  case "queued-prerender":
     sent.push({ marker: "before-activation" });
     document.prerendering = false;
     fire(listeners.document, "prerenderingchange");
@@ -91,6 +112,11 @@ switch (scenario) {
       items: [{ name: "eSIM Europa 10 GB", qty: 2, price: 599 }],
     });
     sandbox.sporlos("signup");
+    break;
+  case "queued":
+    // The stub is gone: a call after load is sent at once, behind the queue.
+    if (sandbox.sporlos === stub) throw new Error("stub still installed");
+    sandbox.sporlos("after-load");
     break;
 }
 
