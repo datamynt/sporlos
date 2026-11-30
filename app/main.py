@@ -52,7 +52,7 @@ from app.datacenter import datacenter_asn, datacenter_name
 from app.geo import country_no
 from app.geo import lookup as geo_lookup
 from app.pathmask import mask_label, mask_path
-from app.privacy import client_ip, visitor_hash
+from app.privacy import client_ip, truncate_ip, visitor_hash
 from app.useragent import (
     BOT_CLASS_SHORT,
     BOT_CLASSES,
@@ -808,6 +808,12 @@ def _count_private_ips() -> bool:
     return os.environ.get("SPORLOS_COUNT_PRIVATE_IPS", "").strip().lower() in ("1", "true", "yes")
 
 
+def _truncate_ips() -> bool:
+    """SPORLOS_IP_TRUNCATE=1: hash the visitor's /24 (IPv4) or /48 (IPv6) instead of
+    the full address (privacy.truncate_ip). Off by default. Read per call."""
+    return os.environ.get("SPORLOS_IP_TRUNCATE", "").strip().lower() in ("1", "true", "yes")
+
+
 def _ingest_store(payload: dict, headers: dict, client_host: str):
     public_id = payload.get("s")
     if not isinstance(public_id, str) or len(public_id) > 64:
@@ -854,7 +860,12 @@ def _ingest_store(payload: dict, headers: dict, client_host: str):
         # Same reasoning as resolve_site above: no salt means no storable event.
         log.exception("ingest: daily_salt feilet")
         return PlainTextResponse("", status_code=204)
-    vhash = visitor_hash(ip, ua, str(site["id"]), secret=SECRET, day_salt=day_salt)
+    # Order matters. The bot, datacenter and private-address checks above and the
+    # geo lookup below use the FULL address, which lives in memory for this request
+    # only and is never stored or logged. With SPORLOS_IP_TRUNCATE on, only the value
+    # that goes into the visitor hash is cut to its /24 or /48.
+    hash_ip = truncate_ip(ip) if _truncate_ips() else ip
+    vhash = visitor_hash(hash_ip, ua, str(site["id"]), secret=SECRET, day_salt=day_salt)
     if burst.is_flagged(site["id"], vhash):
         # Already moved out of events as part of a scraper burst: its follow-up
         # events (checkout_start ...) are the same robot.

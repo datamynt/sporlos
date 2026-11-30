@@ -73,6 +73,18 @@ logged as `ingest_drop reason=private` and is not added to the robot count. For 
 install where every visitor has a private address, set `SPORLOS_COUNT_PRIVATE_IPS=1` in `.env`
 to count them as before.
 
+## IP truncation (optional)
+Off by default. With `SPORLOS_IP_TRUNCATE=1` in `.env`, the visitor's address is cut to its /24
+(IPv4, last octet zeroed; IPv4-mapped IPv6 counts as IPv4) or its /48 (IPv6) before it goes into
+the daily visitor hash. The bot, datacenter and private-address checks and the geo lookup still
+use the full address, which is held in memory for the request only and never stored. Visitors in
+the same /24 or /48 with an identical user agent then share one hash, so unique visitors read
+slightly lower, and they also share the per-visitor rate limit and the scraper-burst flag.
+
+The switch takes effect as soon as the app restarts with it, not at the next UTC day. A visitor
+who comes back on the same day after the restart gets a second hash and is counted twice in that
+day's sealed numbers. Flip it (either way) right after 00:00 UTC to avoid that.
+
 ## Retention job (terms §10, DPA §8)
 `python -m app.manage purge-dormant` deletes accounts whose customer relationship has ended:
 never-verified sign-ups with no data after 14 days, expired trials and cancelled plans 84 days
