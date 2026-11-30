@@ -1,5 +1,9 @@
 /* Sporløs tracker — cookieløs, ingen localStorage, ingen fingerprint.
  * Bygg inn:  <script defer data-site="PUBLIC_ID" src="https://.../sporlos.js"></script>
+ * Or embed with `async`, so an unreachable analytics host never holds up the page's
+ * DOMContentLoaded. A site that calls sporlos() before the script has loaded adds
+ * this stub first; the tracker replays the queued calls, in order, after the pageview:
+ *   <script>window.sporlos=window.sporlos||function(){(window.sporlos.q=window.sporlos.q||[]).push(arguments)}</script>
  * Sender kun: site-id, sti, referrer-kilde + hvitlistede utm_*-kampanjeparametre.
  * Ingen PII, ingen samtykke nødvendig. Sender ingenting ved Global Privacy Control
  * eller Do Not Track. Automated browsers (navigator.webdriver) are flagged wd:1 and
@@ -77,15 +81,6 @@
     send("pageview");
   }
 
-  // A prerendered page (Chrome speculation rules, "instant" navigation) runs
-  // scripts before anyone looks at it, and may never be shown at all. Count it
-  // when it is activated, not when it is prepared.
-  if (document.prerendering) {
-    document.addEventListener("prerenderingchange", function () { pageview(); }, { once: true });
-  } else {
-    pageview();
-  }
-
   // SPA-støtte: re-send ved history-navigasjon
   var push = history.pushState;
   history.pushState = function () {
@@ -129,6 +124,8 @@
     return o.rv != null || o.it ? o : null;
   }
 
+  // Calls made through the async stub before this script loaded.
+  var queued = window.sporlos && window.sporlos.q;
   // Egendefinerte hendelser: sporlos("signup") fra kundens egen kode.
   // Også auto: klikk på elementer med data-sporlos-event="navn".
   window.sporlos = function (name, data) {
@@ -141,4 +138,20 @@
     var el = e.target.closest ? e.target.closest("[data-sporlos-event]") : null;
     if (el) send(el.getAttribute("data-sporlos-event"));
   });
+
+  // The pageview first, then the queued calls in the order the site made them.
+  function start() {
+    pageview();
+    if (Array.isArray(queued)) for (var i = 0; i < queued.length; i++) {
+      try { window.sporlos(queued[i][0], queued[i][1]); } catch (e) { /* skip a bad entry */ }
+    }
+  }
+  // A prerendered page (Chrome speculation rules, "instant" navigation) runs
+  // scripts before anyone looks at it, and may never be shown at all. Count it
+  // when it is activated, not when it is prepared.
+  if (document.prerendering) {
+    document.addEventListener("prerenderingchange", start, { once: true });
+  } else {
+    start();
+  }
 })();
