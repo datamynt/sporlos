@@ -58,15 +58,25 @@ class IngestTruncateTest(IngestTestCase):
     def tearDown(self):
         self._env.stop()
 
-    def hit(self, ip):
-        r = self.post({"s": self.site["public_id"], "n": "pageview", "p": "/"}, ip=ip)
-        self.assertEqual(r.status_code, 204)
+    def _newest_event(self):
         with store._cursor() as cur:
             cur.execute(
-                "SELECT visitor_hash FROM events WHERE site_id = ? ORDER BY id DESC LIMIT 1",
+                "SELECT id, visitor_hash FROM events WHERE site_id = ? ORDER BY id DESC LIMIT 1",
                 (self.site["id"],),
             )
-            return cur.fetchone()["visitor_hash"]
+            return cur.fetchone()
+
+    def hit(self, ip):
+        before = self._newest_event()
+        r = self.post({"s": self.site["public_id"], "n": "pageview", "p": "/"}, ip=ip)
+        self.assertEqual(r.status_code, 204)
+        row = self._newest_event()
+        # A dropped event also answers 204: without this the previous hit's hash
+        # would be returned and two addresses would look like one visitor.
+        self.assertIsNotNone(row, f"no event stored for {ip}")
+        if before is not None:
+            self.assertGreater(row["id"], before["id"], f"no event stored for {ip}")
+        return row["visitor_hash"]
 
     def expected(self, ip):
         return privacy.visitor_hash(ip, UA, str(self.site["id"]), secret=main.SECRET,
