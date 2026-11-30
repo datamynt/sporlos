@@ -59,6 +59,10 @@ default: on a public install they are the operator's own network reaching the si
 hairpin NAT, not visitors. Running Sporløs on an intranet where all visitors have private
 addresses? Set `SPORLOS_COUNT_PRIVATE_IPS=1` to count them.
 
+Optional: `SPORLOS_IP_TRUNCATE=1` cuts the visitor's address to its /24 (IPv4) or /48 (IPv6)
+before it goes into the daily visitor hash. Off by default; see DEPLOY.md for what it changes
+and when to flip it.
+
 ## Personvern-prinsippene (ufravikelige)
 
 1. **Aldri rå-IP eller cookie lagret.** Kun daglig-saltet enveis-hash.

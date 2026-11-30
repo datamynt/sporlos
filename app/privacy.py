@@ -20,6 +20,7 @@ is still mixed in as a pepper: a leaked database alone is not enough.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 
 
 def _effective_salt(day_salt: str, secret: str) -> str:
@@ -53,6 +54,34 @@ def visitor_hash(
     salt = _effective_salt(day_salt, secret)
     raw = f"{salt}|{ip}|{user_agent}|{site_id}"
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def truncate_ip(ip: str) -> str:
+    """The network part of `ip`: IPv4 cut to its /24 (last octet zeroed), IPv6 to
+    its /48. Used only for the value that goes into the visitor hash, and only when
+    SPORLOS_IP_TRUNCATE is on (off by default).
+
+    Why: the French regulator's (CNIL) July 2025 self-assessment tool for
+    consent-exempt audience measurement lets the IP address be used for
+    geolocation and then requires it to be pseudonymised by removing at least the
+    last octet. It gives no figure for IPv6; /48 follows the common convention of
+    Google Analytics and Matomo. Geolocation and the bot, datacenter and
+    private-address checks still use the full address, in memory only.
+
+    An IPv4-mapped IPv6 address (::ffff:a.b.c.d) is treated as the IPv4 inside it.
+    Anything that is not an IP address (empty, garbage) is returned unchanged and
+    never raises; the error is not logged either, since it would carry the input.
+    """
+    try:
+        addr = ipaddress.ip_address(ip.strip())
+    except (AttributeError, TypeError, ValueError):
+        return ip
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    if addr.version == 4:
+        return str(ipaddress.IPv4Address(int(addr) & 0xFFFFFF00))
+    # From the integer, so a zone id (fe80::1%eth0) is dropped as well.
+    return str(ipaddress.IPv6Address(int(addr) >> 80 << 80))
 
 
 def client_ip(headers: dict, fallback: str = "") -> str:
