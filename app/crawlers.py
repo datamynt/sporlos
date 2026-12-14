@@ -98,6 +98,7 @@ BOT_CLASS = "script"     # same class as the burst filter: "Skript og verktøy"
 BASELINE_DAYS = 14       # how far back the baselines look
 HISTORY_DAYS = 2 * BASELINE_DAYS  # fetched, so the baseline days can be judged themselves
 _CHUNK = 500
+PASS_TIMEOUT_MS = 60_000    # statement timeout of one site-day pass (Postgres)
 
 
 # --- Settings ---------------------------------------------------------------------------
@@ -226,6 +227,12 @@ def load_events() -> dict[str, frozenset[str]]:
     return {k: frozenset(v) for k, v in out.items()}
 
 
+def applies(site_id: int) -> bool:
+    """True when the filter is on AND this site is opted in: the only case in which the
+    pass runs and the day lock is taken. With nothing configured no query is made."""
+    return enabled() and site_enabled(site_id)
+
+
 def site_enabled(site_id: int) -> bool:
     """True only for a site listed in SPORLOS_CRAWLER_ON_SITES (public ids already exist,
     so this needs no schema change)."""
@@ -351,10 +358,10 @@ def _lit(x: str) -> str:
 
 
 def _load_pred(load: dict[str, frozenset[str]]) -> str:
-    """SQL predicate on `s` (the site) and `vn` (a non-pageview event name): the event is
+    """SQL predicate on `s` (the site) and `events` (the event row): the event is
     one of the site's configured page-load events."""
     parts = [
-        f"(s.public_id = {_lit(pid)} AND vn.name IN ({', '.join(_lit(n) for n in sorted(names))}))"
+        f"(s.public_id = {_lit(pid)} AND events.name IN ({', '.join(_lit(n) for n in sorted(names))}))"
         for pid, names in sorted(load.items()) if names
     ]
     return "(" + " OR ".join(parts) + ")" if parts else "(1 = 0)"
@@ -362,41 +369,55 @@ def _load_pred(load: dict[str, frozenset[str]]) -> str:
 
 def _facts_cte(where: str, load: dict[str, frozenset[str]], pg: bool | None = None) -> str:
     """The CTEs shared by the group query and the member query. `where` is a predicate on
-    `events` (the caller owns its parameters; it appears once). `cold` has one row per
-    (site, day, visitor hash) that is a cold visitor. `load`: the per-site page-load
-    events (load_events()); anything else next to the page view makes a visitor not cold.
+    `events` (the caller owns its parameters; it appears once). `vc` has one row per
+    (site, day, visitor hash) with `is_cold` = 1 for a cold visitor. `load`: the per-site
+    page-load events (load_events()); any other event next to the page view makes a
+    visitor not cold.
 
-    Funnel steps are parsed as JSON, not substring-matched: create_funnel stores
-    json.dumps(steps), which escapes non-ASCII names (\\u00e5), so a raw match would miss them."""
+    Built for the planner, not around its estimates: `ev` (one flagged row per event) and
+    `v` (one row per visitor) are MATERIALIZED on Postgres, each aggregated ONCE, and
+    nothing is correlated against a per-visitor set (the earlier NOT EXISTS over a derived
+    "cold" relation was estimated at one row and nested-looped against every visitor).
+
+    Goals and funnel steps come from `prot_keys`. Funnel steps are parsed as JSON, not
+    substring-matched: create_funnel stores json.dumps(steps), which escapes non-ASCII names
+    (\\u00e5). Anything that is not a JSON array of objects is ignored, the same on both
+    databases (no step to protect, never an error)."""
     pg = store._USE_PG if pg is None else pg
+    mat = "MATERIALIZED " if pg else ""
     if pg:
-        funnel_hit = """EXISTS (SELECT 1 FROM funnels f,
-                    jsonb_array_elements(f.steps::jsonb) WITH ORDINALITY AS e(step, n)
-                  WHERE f.site_id = events.site_id AND e.n > 1 AND (
-                    (events.name <> 'pageview' AND e.step->>'type' = 'event' AND e.step->>'value' = events.name)
-                 OR (events.name = 'pageview' AND e.step->>'type' = 'path' AND e.step->>'value' = events.path)))"""
+        steps = """SELECT f.site_id, e.step->>'type' AS kind, e.step->>'value' AS val
+    FROM funnels f
+    CROSS JOIN LATERAL jsonb_array_elements(
+        CASE WHEN pg_input_is_valid(f.steps, 'jsonb') AND jsonb_typeof(f.steps::jsonb) = 'array'
+             THEN f.steps::jsonb ELSE '[]'::jsonb END) WITH ORDINALITY AS e(step, n)
+    WHERE e.n > 1 AND jsonb_typeof(e.step) = 'object'"""
     else:
-        funnel_hit = """EXISTS (SELECT 1 FROM funnels f, json_each(f.steps) e
-                  WHERE f.site_id = events.site_id AND e.key > 0 AND (
-                    (events.name <> 'pageview' AND json_extract(e.value, '$.type') = 'event'
-                       AND json_extract(e.value, '$.value') = events.name)
-                 OR (events.name = 'pageview' AND json_extract(e.value, '$.type') = 'path'
-                       AND json_extract(e.value, '$.value') = events.path)))"""
+        steps = """SELECT f.site_id, json_extract(e.value, '$.type') AS kind, json_extract(e.value, '$.value') AS val
+    FROM funnels f, json_each(CASE WHEN json_valid(f.steps) AND json_type(f.steps) = 'array'
+                                   THEN f.steps ELSE '[]' END) e
+    WHERE e.key > 0 AND e.type = 'object'"""
     return f"""
-WITH ev AS (
-  SELECT id, site_id, {_day_expr(pg)} AS day, visitor_hash, name, path, referrer_src,
-         COALESCE(country, '') AS country, COALESCE(device, '') AS device,
+WITH prot_keys AS {mat}(
+    SELECT g.site_id, g.match_type AS kind, g.match_value AS val FROM goals g
+    UNION
+    {steps}
+), ev AS {mat}(
+  SELECT events.id AS id, events.site_id AS site_id, {_day_expr(pg)} AS day, visitor_hash, name, path,
+         referrer_src, COALESCE(country, '') AS country, COALESCE(device, '') AS device,
          COALESCE(browser, '') AS browser, COALESCE(os, '') AS os,
          utm_source, utm_medium, utm_campaign, revenue_cents,
          CASE WHEN EXISTS (SELECT 1 FROM event_items i WHERE i.event_id = events.id)
               THEN 1 ELSE 0 END AS items,
-         CASE WHEN EXISTS (SELECT 1 FROM goals g WHERE g.site_id = events.site_id AND (
-                    (g.match_type = 'event' AND events.name <> 'pageview' AND g.match_value = events.name)
-                 OR (g.match_type = 'path' AND events.name = 'pageview' AND g.match_value = events.path)))
-                OR {funnel_hit}
-              THEN 1 ELSE 0 END AS prot
+         CASE WHEN EXISTS (SELECT 1 FROM prot_keys k WHERE k.site_id = events.site_id AND (
+                    (events.name <> 'pageview' AND k.kind = 'event' AND k.val = events.name)
+                 OR (events.name = 'pageview' AND k.kind = 'path' AND k.val = events.path)))
+              THEN 1 ELSE 0 END AS prot,
+         CASE WHEN events.name <> 'pageview' AND NOT EXISTS (
+                SELECT 1 FROM sites s WHERE s.id = events.site_id AND {_load_pred(load)})
+              THEN 1 ELSE 0 END AS other
   FROM events WHERE {where}
-), v AS (
+), v AS {mat}(
   SELECT site_id, day, visitor_hash,
          MAX(country) AS country, MAX(device) AS device, MAX(browser) AS browser, MAX(os) AS os,
          SUM(CASE WHEN name = 'pageview' THEN 1 ELSE 0 END) AS pv,
@@ -405,18 +426,14 @@ WITH ev AS (
          SUM(CASE WHEN utm_source IS NOT NULL OR utm_medium IS NOT NULL
                   OR utm_campaign IS NOT NULL THEN 1 ELSE 0 END) AS tagged,
          SUM(CASE WHEN revenue_cents IS NOT NULL THEN 1 ELSE 0 END) AS rev,
-         SUM(items) AS items, SUM(prot) AS prot,
+         SUM(items) AS items, SUM(prot) AS prot, SUM(other) AS other,
          MIN(CASE WHEN name = 'pageview' THEN path END) AS path
   FROM ev GROUP BY site_id, day, visitor_hash
-), cand AS (
-  SELECT * FROM v WHERE pv = 1 AND evn <= 3 AND refs = 0 AND tagged = 0 AND rev = 0
-                    AND items = 0 AND prot = 0 AND country <> '' AND path <> '/'
-), vn AS (
-  SELECT DISTINCT site_id, day, visitor_hash, name FROM ev WHERE name <> 'pageview'
-), cold AS (
-  SELECT c.* FROM cand c WHERE NOT EXISTS (
-    SELECT 1 FROM vn WHERE vn.site_id = c.site_id AND vn.day = c.day AND vn.visitor_hash = c.visitor_hash
-      AND NOT EXISTS (SELECT 1 FROM sites s WHERE s.id = vn.site_id AND {_load_pred(load)}))
+), vc AS (
+  SELECT v.*, CASE WHEN pv = 1 AND evn <= 3 AND refs = 0 AND tagged = 0 AND rev = 0
+                        AND items = 0 AND prot = 0 AND other = 0 AND country <> '' AND path <> '/'
+                   THEN 1 ELSE 0 END AS is_cold
+  FROM v
 )"""
 
 
@@ -424,13 +441,13 @@ def cells_sql(where: str, load: dict[str, frozenset[str]], pg: bool | None = Non
     """The group query: one row per cell with its counts. Shared by the nightly pass and
     the dry-run script, so what is reported is what would be moved."""
     return _facts_cte(where, load, pg) + """
-SELECT v.site_id, v.day, v.country, v.device, v.browser, v.os,
+SELECT site_id, day, country, device, browser, os,
        COUNT(*) AS visitors,
-       SUM(CASE WHEN cold.visitor_hash IS NOT NULL THEN 1 ELSE 0 END) AS cold,
-       COUNT(DISTINCT cold.path) AS paths
-FROM v LEFT JOIN cold ON cold.site_id = v.site_id AND cold.day = v.day AND cold.visitor_hash = v.visitor_hash
-WHERE v.pv >= 1
-GROUP BY v.site_id, v.day, v.country, v.device, v.browser, v.os"""
+       SUM(is_cold) AS cold,
+       COUNT(DISTINCT CASE WHEN is_cold = 1 THEN path END) AS paths
+FROM vc
+WHERE pv >= 1
+GROUP BY site_id, day, country, device, browser, os"""
 
 
 def members_sql(where: str, load: dict[str, frozenset[str]], pg: bool | None = None) -> str:
@@ -441,7 +458,8 @@ def members_sql(where: str, load: dict[str, frozenset[str]], pg: bool | None = N
     return _facts_cte(where, load, pg) + """
 SELECT ev.id AS id, c.visitor_hash AS visitor_hash, c.path AS path,
        c.country AS country, c.device AS device, c.browser AS browser, c.os AS os
-FROM ev JOIN cold c ON c.site_id = ev.site_id AND c.day = ev.day AND c.visitor_hash = ev.visitor_hash"""
+FROM ev JOIN vc c ON c.site_id = ev.site_id AND c.day = ev.day AND c.visitor_hash = ev.visitor_hash
+WHERE c.is_cold = 1"""
 
 
 def cell_from_row(r) -> Cell:
@@ -511,6 +529,11 @@ def close_day(site_id: int, day: str, *, apply: bool = True, cfg: Settings | Non
     start, end = _window(day, day)
     with store._cursor() as cur:
         store.lock_day(cur, site_id, day)
+        if store._USE_PG:
+            # Bounded: the pass runs inline before the later sites' rollups. On a timeout the
+            # transaction rolls back, close_day_safely reports it, and the day is sealed
+            # unfiltered by the rollup that follows.
+            cur.execute(f"SET LOCAL statement_timeout = {int(PASS_TIMEOUT_MS)}")
         if not day_is_open(cur, site_id, day):
             return None
         _after_lock()
@@ -583,6 +606,11 @@ def close_day_safely(site_id: int, day: str, report: list[str] | None = None) ->
             report.append(f"crawlers: SKIPPED site={site_id} day={day} (day lock busy)")
         return None
     except Exception as exc:
+        if getattr(exc, "pgcode", None) == "57014":      # query_canceled: the statement timeout
+            log.warning("crawlers: pass timed out for site %s day %s; the day is sealed unfiltered", site_id, day)
+            if report is not None:
+                report.append(f"crawlers: SKIPPED site={site_id} day={day} (query timeout; the day is sealed unfiltered)")
+            return None
         log.exception("crawlers: close_day failed for site %s day %s", site_id, day)
         if report is not None:     # so a day sealed unfiltered after an error is visible in the cron log
             report.append(f"crawlers: FAILED site={site_id} day={day} error={type(exc).__name__}")

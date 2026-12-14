@@ -1384,8 +1384,14 @@ def compute_rollup(site_id: int, day: str) -> dict:
     start, end = f"{day} 00:00:00", (d + timedelta(days=1)).strftime("%Y-%m-%d 00:00:00")
     base = f"site_id = {P} AND ts >= {P} AND ts < {P} AND name = 'pageview'"
     a = (site_id, start, end)
+    # The day's lock is taken ONLY for a site the crawler filter runs for (enabled and listed
+    # in SPORLOS_CRAWLER_ON_SITES): for every other site this is exactly the path it always
+    # had, with no lock and no new way to fail.
+    from app import crawlers
+    guarded = crawlers.applies(site_id)
     with _cursor() as cur:
-        lock_day(cur, site_id, day)
+        if guarded:
+            lock_day(cur, site_id, day)
         cur.execute(f"SELECT COUNT(*) AS n FROM events WHERE {base}", a)
         pv = cur.fetchone()["n"]
         cur.execute(f"SELECT COUNT(DISTINCT visitor_hash) AS n FROM events WHERE {base}", a)
@@ -1416,9 +1422,48 @@ def compute_rollup(site_id: int, day: str) -> dict:
     return {**payload, "rollup_hash": h}
 
 
+CATCH_UP_DAYS = 7
+
+
+def _day_has_events(site_id: int, day: str) -> bool:
+    d = datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    start, end = f"{day} 00:00:00", (d + timedelta(days=1)).strftime("%Y-%m-%d 00:00:00")
+    with _cursor() as cur:
+        cur.execute(
+            f"SELECT 1 AS x FROM events WHERE site_id = {P} AND ts >= {P} AND ts < {P} LIMIT 1",
+            (site_id, start, end),
+        )
+        if cur.fetchone() is None:
+            return False
+        cur.execute(f"SELECT 1 AS x FROM daily_rollups WHERE site_id = {P} AND day = {P}", (site_id, day))
+        return cur.fetchone() is None
+
+
+def _rollup_one(sid: int, day: str, report: list[str] | None, caught_up: bool = False) -> None:
+    """The crawler pass (opted-in sites only, a no-op otherwise), then the rollup. A site
+    whose (site, day) lock stays busy is skipped visibly, not waited for forever."""
+    from app import crawlers
+    crawlers.close_day_safely(sid, day, report)
+    try:
+        compute_rollup(sid, day)
+    except DayLockBusy:
+        log.warning("rollup: day lock busy, skipped site=%s day=%s", sid, day)
+        if report is not None:
+            report.append(f"rollup: SKIPPED site={sid} day={day} (day lock busy; the nightly run "
+                          f"retries it for {CATCH_UP_DAYS} days, or run manage rollup {day})")
+    else:
+        if caught_up and report is not None:
+            report.append(f"rollup: CAUGHT UP site={sid} day={day}")
+
+
 def rollup_all(day: str | None = None, report: list[str] | None = None) -> tuple[int, str]:
     """Rollup for alle sites for en dag (default i går, UTC). Kjøres nattlig via cron.
-    `report`: collects one line per cell the crawler pass moved (manage rollup prints them)."""
+    `report`: collects one line per cell the crawler pass moved (manage rollup prints them).
+
+    Nightly run (no day given): for the sites the crawler filter runs for, any of the last
+    CATCH_UP_DAYS completed days that has events but no rollup row is rolled up too, so a
+    day skipped on a busy lock is not lost. Other sites are untouched by this."""
+    nightly = day is None
     if day is None:
         day = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
     with _cursor() as cur:
@@ -1428,15 +1473,15 @@ def rollup_all(day: str | None = None, report: list[str] | None = None) -> tuple
     for sid in ids:
         # Before the day's numbers are fixed (and anchored): browser-like catalogue
         # crawlers go to the robot count. Skips a day that already has a rollup row.
-        crawlers.close_day_safely(sid, day, report)
-        try:
-            compute_rollup(sid, day)
-        except DayLockBusy:
-            # Another rollup or pass for this very site and day is still running. Skip it
-            # (visibly) instead of stalling every site behind it; `manage rollup <day>` repeats it.
-            log.warning("rollup: day lock busy, skipped site=%s day=%s", sid, day)
-            if report is not None:
-                report.append(f"rollup: SKIPPED site={sid} day={day} (day lock busy; rerun manage rollup {day})")
+        _rollup_one(sid, day, report)
+    if nightly:
+        for sid in ids:
+            if not crawlers.applies(sid):
+                continue
+            for back in range(1, CATCH_UP_DAYS + 1):
+                past = (datetime.strptime(day, "%Y-%m-%d") - timedelta(days=back)).strftime("%Y-%m-%d")
+                if _day_has_events(sid, past):
+                    _rollup_one(sid, past, report, caught_up=True)
     return len(ids), day
 
 
@@ -1648,8 +1693,15 @@ def retention_sweep(days: int = 90) -> tuple[int, int]:
         cur.execute("SELECT site_id, day FROM daily_rollups")
         have = {(r["site_id"], str(r["day"])) for r in cur.fetchall()}
     missing = [c for c in candidates if c not in have]
+    busy = False
     for site_id, day in missing:
-        compute_rollup(site_id, day)  # writes the day's breakdowns too
+        try:
+            compute_rollup(site_id, day)  # writes the day's breakdowns too
+        except DayLockBusy:               # only a site the crawler filter runs for can be busy
+            log.warning("retention: day lock busy for site=%s day=%s; deleting nothing tonight", site_id, day)
+            busy = True
+    if busy:
+        return 0, len(missing)            # nothing is deleted before every old day is sealed; retried tomorrow
     # The per-day breakdowns (app/history.py) outlive the raw rows. Any day about to
     # lose its events or robot rows without them (missed nightly runs, data from
     # before the table existed) gets them now. Not counted in the return value.

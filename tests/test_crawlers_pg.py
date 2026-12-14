@@ -18,6 +18,7 @@ import os
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 _PG = os.environ.get("SPORLOS_TEST_PG")
@@ -151,13 +152,82 @@ class PostgresLockTest(_Base):
                 self.assertLess(time.monotonic() - t0, 10)
                 lines: list[str] = []
                 store.rollup_all(DAY, lines)         # does not raise: the busy site is skipped, visibly
-                self.assertIn(f"rollup: SKIPPED site={self.sid} day={DAY} (day lock busy; rerun manage rollup {DAY})", lines)
+                self.assertTrue(any(ln.startswith(f"rollup: SKIPPED site={self.sid} day={DAY} (day lock busy") for ln in lines))
         finally:
             release.set()
             t.join(20)
         self.assertIsNone(store.get_rollup(self.sid, DAY))
         store.compute_rollup(self.sid, DAY)          # free again
         self.assertIsNotNone(store.get_rollup(self.sid, DAY))
+
+    def hold(self, day=None):
+        day = day or DAY
+        held, release = threading.Event(), threading.Event()
+
+        def holder():
+            with store._cursor() as cur:
+                store.lock_day(cur, self.sid, day)
+                held.set()
+                release.wait(60)
+
+        t = threading.Thread(target=holder)
+        t.start()
+        self.assertTrue(held.wait(20))
+        return t, release
+
+    def test_a_site_that_is_not_listed_is_never_held_up_by_the_day_lock(self):
+        """The inert path: with the site not opted in (or nothing configured), another
+        session holding the (site, day) lock changes nothing, as on master."""
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        for env in ({"SPORLOS_CRAWLER_ON_SITES": "someone-else"}, {"SPORLOS_CRAWLER_ON_SITES": ""}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env):
+                t, release = self.hold()
+                try:
+                    t0 = time.monotonic()
+                    lines: list[str] = []
+                    store.compute_rollup(self.sid, DAY)
+                    store.rollup_all(DAY, lines)
+                    self.assertLess(time.monotonic() - t0, 5)
+                    self.assertEqual([ln for ln in lines if str(self.sid) in ln], [])
+                finally:
+                    release.set()
+                    t.join(20)
+                self.assertIsNotNone(store.get_rollup(self.sid, DAY))
+                with store._cursor() as cur:
+                    cur.execute(f"DELETE FROM daily_rollups WHERE site_id = {store.P}", (self.sid,))
+        self.assertEqual(self.visitors(DAY, "China"), 60)              # and nothing was moved
+
+    def test_retention_deletes_nothing_while_an_opted_in_day_is_busy(self):
+        old = (datetime.now(timezone.utc) - timedelta(days=100)).strftime("%Y-%m-%d")
+        self.event(old, "r1", path="/gammel")
+        t, release = self.hold(old)
+        try:
+            with mock.patch.object(store, "LOCK_WAIT_SECONDS", 1.0):
+                deleted, _ = store.retention_sweep(90)
+            self.assertEqual(deleted, 0)
+            self.assertEqual(self.count(), 1)
+        finally:
+            release.set()
+            t.join(20)
+        deleted, _ = store.retention_sweep(90)
+        self.assertGreaterEqual(deleted, 1)
+
+    def test_a_pass_that_times_out_is_reported_and_the_rollup_still_happens(self):
+        self.history(DAY)
+        self.crawl(DAY, 60)
+
+        def slow(site_id, first, last, cfg=None, cur=None):
+            cur.execute("SELECT pg_sleep(5)")
+            return []
+
+        lines: list[str] = []
+        with mock.patch.object(crawlers, "PASS_TIMEOUT_MS", 300), mock.patch.object(crawlers, "fetch_cells", slow):
+            t0 = time.monotonic()
+            store.rollup_all(DAY, lines)
+            self.assertLess(time.monotonic() - t0, 4)
+        self.assertIn(f"crawlers: SKIPPED site={self.sid} day={DAY} (query timeout; the day is sealed unfiltered)", lines)
+        self.assertEqual(store.get_rollup(self.sid, DAY)["visitors"], 60)     # sealed unfiltered
 
     def test_the_lock_is_per_site_and_day(self):
         with store._cursor() as cur_a:

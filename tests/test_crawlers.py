@@ -18,7 +18,7 @@ import json
 import os
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 _TMP_DB = tempfile.NamedTemporaryFile(prefix="sporlos_test_", suffix=".db", delete=False)
@@ -358,6 +358,173 @@ class LoadEventTest(CrawlerCase):
             cur.execute(f"SELECT COUNT(DISTINCT ts) AS n FROM events WHERE site_id = {store.P} AND visitor_hash = {store.P}",
                         (self.sid, f"c{DAY}-China-0"))
             self.assertEqual(cur.fetchone()["n"], 1)
+
+
+class OptInBoundaryTest(CrawlerCase):
+    """The filter, and everything it brought (the day lock, the catch-up), exists only for
+    an opted-in site. For every other site the rollup is exactly what it always was."""
+
+    def test_an_id_that_is_a_prefix_of_the_listed_one_is_not_judged_either_way(self):
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        pid = self.site["public_id"]
+        for listed in (pid[:-1], pid + "x", pid[:3], pid.lower() + "_"):
+            with self.subTest(listed=listed), mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_ON_SITES": listed}):
+                self.assertFalse(crawlers.site_enabled(self.sid))
+                self.assertIsNone(self.close())
+        for listed in (pid[:-1], pid + "x"):          # the same for the page-load list
+            with self.subTest(load=listed), mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_LOAD_EVENTS": f"{listed}:checkout_start"}):
+                self.assertIsNone(self.close())
+        self.assertEqual(self.visitors(DAY, "China"), 60)
+
+    def test_without_configuration_the_rollup_takes_no_lock_and_runs_no_filter_query(self):
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        clean = {k: v for k, v in os.environ.items() if not k.startswith("SPORLOS_CRAWLER_")}
+        with mock.patch.dict(os.environ, clean, clear=True), \
+                mock.patch.object(store, "lock_day") as lock, \
+                mock.patch.object(crawlers, "site_enabled") as enabled:
+            store.compute_rollup(self.sid, DAY)
+            lock.assert_not_called()
+            enabled.assert_not_called()               # not even the site lookup
+            lines: list[str] = []
+            store.rollup_all(None, lines)
+            lock.assert_not_called()
+            self.assertEqual(lines, [])
+        self.assertEqual(store.get_rollup(self.sid, DAY)["visitors"], 60)
+
+    def test_a_site_that_is_not_listed_takes_no_lock_even_when_others_are(self):
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_ON_SITES": "someone-else"}), \
+                mock.patch.object(store, "lock_day") as lock:
+            store.compute_rollup(self.sid, DAY)
+            lock.assert_not_called()
+
+    def test_a_listed_site_does_take_the_lock(self):
+        with mock.patch.object(store, "lock_day") as lock:
+            store.compute_rollup(self.sid, DAY)
+            lock.assert_called_once()
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_FILTER": "off"}), mock.patch.object(store, "lock_day") as lock:
+            store.compute_rollup(self.sid, DAY)       # listed, but the filter is switched off
+            lock.assert_not_called()
+
+    def test_retention_and_burst_survive_a_busy_day(self):
+        old = (datetime.now(timezone.utc) - timedelta(days=100)).strftime("%Y-%m-%d")
+        self.event(old, "r1", path="/gammel")
+        with mock.patch.object(store, "compute_rollup", side_effect=store.DayLockBusy("x")):
+            deleted, sealed = store.retention_sweep(90)
+        self.assertEqual(deleted, 0)                  # nothing deleted before every old day is sealed
+        self.assertEqual(self.count(), 1)
+        deleted, _ = store.retention_sweep(90)        # free again: sealed, then deleted
+        self.assertGreaterEqual(deleted, 1)
+        self.assertEqual(self.count(), 0)
+        from app import burst
+        res = [{"site_id": self.sid, "days": [DAY]}]
+        with mock.patch.object(burst, "fetch_landings", return_value=[]), \
+                mock.patch.object(burst, "find_bursts", return_value=[]), \
+                mock.patch.object(burst, "apply_bursts", return_value=res), \
+                mock.patch.object(store, "compute_rollup", side_effect=store.DayLockBusy("x")):
+            self.assertEqual(burst.backfill(self.sid, datetime(2026, 12, 1), datetime(2026, 12, 11), apply=True), res)
+
+
+class CatchUpTest(CrawlerCase):
+    """A day skipped (lock busy) is not lost: the nightly run rolls up any of the last
+    CATCH_UP_DAYS completed days that has events but no rollup row, for opted-in sites."""
+
+    def setUp(self):
+        super().setUp()
+        self.yesterday = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
+        self.missed = _d(self.yesterday, 3)
+
+    def rollup_row(self, day):
+        with store._cursor() as cur:
+            cur.execute(f"SELECT 1 AS x FROM daily_rollups WHERE site_id = {store.P} AND day = {store.P}", (self.sid, day))
+            return cur.fetchone() is not None
+
+    def test_a_missed_day_is_rolled_up_and_judged_like_any_completed_day(self):
+        self.history(self.missed)
+        self.ordinary(self.missed, 5)
+        self.crawl(self.missed, 60)
+        self.assertFalse(self.rollup_row(self.missed))
+        lines: list[str] = []
+        store.rollup_all(None, lines)
+        self.assertTrue(self.rollup_row(self.missed))
+        self.assertIn(f"rollup: CAUGHT UP site={self.sid} day={self.missed}", lines)
+        self.assertTrue(any(f"site={self.sid} day={self.missed} country=China" in ln for ln in lines))
+        self.assertEqual(store.get_rollup(self.sid, self.missed)["visitors"], 5)
+        lines2: list[str] = []
+        store.rollup_all(None, lines2)                # and it is done: nothing more tomorrow
+        self.assertNotIn(f"rollup: CAUGHT UP site={self.sid} day={self.missed}", lines2)
+
+    def test_a_site_that_is_not_listed_is_not_caught_up(self):
+        self.history(self.missed)
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_ON_SITES": "someone-else"}):
+            store.rollup_all(None, [])
+        self.assertFalse(self.rollup_row(self.missed))
+
+    def test_only_the_last_seven_days_and_only_days_with_events(self):
+        last_in, first_out = _d(self.yesterday, store.CATCH_UP_DAYS), _d(self.yesterday, store.CATCH_UP_DAYS + 1)
+        for d in (last_in, first_out, self.missed):
+            self.event(d, "x", path="/a", country="Norway")
+        store.rollup_all(None, [])
+        self.assertTrue(self.rollup_row(last_in))
+        self.assertFalse(self.rollup_row(first_out))
+        self.assertTrue(self.rollup_row(self.missed))
+        self.assertFalse(self.rollup_row(_d(self.yesterday, 5)))      # no events: no row invented
+
+    def test_a_day_with_a_row_is_left_alone_and_a_manual_day_catches_nothing_up(self):
+        self.event(self.missed, "x", path="/a", country="Norway")
+        store.rollup_all(self.yesterday, [])
+        self.assertFalse(self.rollup_row(self.missed))                # an explicit day is just that day
+        self.seal(self.missed, anchored=True)
+        before = store.get_rollup(self.sid, self.missed)["rollup_hash"]
+        store.rollup_all(None, [])
+        self.assertEqual(store.get_rollup(self.sid, self.missed)["rollup_hash"], before)
+
+    def test_a_busy_day_is_skipped_visibly_and_retried_the_next_night(self):
+        self.event(self.missed, "x", path="/a", country="Norway")
+        real = store.compute_rollup
+
+        def busy(sid, day):
+            if sid == self.sid and day == self.missed:
+                raise store.DayLockBusy("x")
+            return real(sid, day)
+
+        lines: list[str] = []
+        with mock.patch.object(store, "compute_rollup", side_effect=busy):
+            store.rollup_all(None, lines)
+        self.assertTrue(any(ln.startswith(f"rollup: SKIPPED site={self.sid} day={self.missed}") for ln in lines))
+        self.assertFalse(self.rollup_row(self.missed))
+        store.rollup_all(None, [])                                    # next night
+        self.assertTrue(self.rollup_row(self.missed))
+
+
+class MalformedFunnelTest(CrawlerCase):
+    """Funnel steps that are not a JSON array of objects are ignored, the same on both
+    databases, and never make the pass fail."""
+
+    def put(self, steps_text):
+        with store._cursor() as cur:
+            cur.execute(f"INSERT INTO funnels (site_id, name, steps) VALUES ({store.P}, 'x', {store.P})",
+                        (self.sid, steps_text))
+
+    def test_malformed_steps_are_ignored(self):
+        bad = ['[{"type":"path","value":"/"}, 5, "x", null, [1], {"type":"event"}, {"value":"v"}]',
+               '{"a": 1}', '"just a string"', "5", "null", "not json at all", "", "[",
+               '{"a": {"type": "event", "value": "checkout_start"}, "b": {"type": "event", "value": "checkout_start"}}', '[{"type": "event", "value": {"n": 1}}]']
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        for text in bad:
+            with self.subTest(steps=text):
+                self.put(text)
+                self.assertEqual(self.close(apply=False)["visitors"], 60)     # no error, nothing protected by garbage
+        found = crawlers.fetch_cells(self.sid, DAY, DAY, cfg())
+        self.assertEqual(sum(c.cold for c in found), 60)
+
+    def test_a_valid_step_next_to_garbage_still_protects(self):
+        self.put('[{"type":"path","value":"/"}, 5, {"type":"path","value":"/bestill/PKG_3"}, null]')
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        self.assertEqual(self.close()["visitors"], 59)
 
 
 class WhoStaysTest(CrawlerCase):
