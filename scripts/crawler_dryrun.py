@@ -7,6 +7,7 @@ here may write to it:
 
     # 0. the thresholds come from the environment (the same SPORLOS_CRAWLER_* as .env);
     #    without them the script stops, like the filter itself
+    #    (SPORLOS_CRAWLER_ON_SITES decides which sites `report` judges; --all-sites ignores it)
     set -a; . /path/to/the/crawler/env/file; set +a
     # 1. emit SELECT-only SQL (same group query the nightly pass runs: crawlers.cells_sql)
     .venv/bin/python3 scripts/crawler_dryrun.py sql --days 21 > /var/tmp/q.sql
@@ -55,7 +56,7 @@ def build_sql(n_days: int) -> str:
         "SELECT 'S', id, public_id FROM sites;\n"
         "SELECT 'R', site_id, day, CASE WHEN txid IS NOT NULL THEN 1 ELSE 0 END "
         f"FROM daily_rollups WHERE day >= '{judged_from}';\n"
-        f"SELECT 'C', t.* FROM ({crawlers.cells_sql(where, cfg.load_share, pg=True)}) t;\n"
+        f"SELECT 'C', t.* FROM ({crawlers.cells_sql(where, crawlers.load_events(), pg=True)}) t;\n"
     )
 
 
@@ -75,12 +76,18 @@ def parse(lines) -> tuple[dict[int, str], dict[tuple[int, str], bool], list[craw
     return public, rollups, cells
 
 
-def report(lines, n_days: int, site: str | None, country: str, explain: bool = False) -> None:
+def report(lines, n_days: int, site: str | None, country: str, explain: bool = False,
+           all_sites: bool = False) -> None:
+    """By default only the sites listed in SPORLOS_CRAWLER_ON_SITES are judged, exactly as
+    the nightly pass would; all_sites=True judges every site (to see what opting in would do)."""
     public, rollups, cells = parse(lines)
     days = _days(n_days)
     if crawlers.settings() is None:
         raise SystemExit("crawler_dryrun: the SPORLOS_CRAWLER_* thresholds are not set in the environment")
-    found = crawlers.evaluate(cells, days=days)
+    opted = crawlers.on_sites()
+    judged_sites = {i for i, p in public.items() if all_sites or p in opted}
+    found = crawlers.evaluate([c for c in cells if c.site_id in judged_sites], days=days)
+    print(f"judged sites: {'ALL (--all-sites)' if all_sites else str(len(judged_sites)) + ' opted in via SPORLOS_CRAWLER_ON_SITES'}")
     moved: dict[tuple[int, str], int] = defaultdict(int)
     moved_country: dict[tuple[int, str, str], int] = defaultdict(int)
     for c in found:
@@ -139,12 +146,14 @@ def main() -> int:
     ap.add_argument("--site", help="public_id: add a per-day table for this site")
     ap.add_argument("--country", default="Norway")
     ap.add_argument("--explain", action="store_true", help="list every cell the rule would move")
+    ap.add_argument("--all-sites", action="store_true",
+                    help="judge every site, not only those in SPORLOS_CRAWLER_ON_SITES")
     a = ap.parse_args()
     if a.mode == "sql":
         sys.stdout.write(build_sql(a.days))
         return 0
     lines = open(a.file).readlines() if a.file else sys.stdin.readlines()
-    report(lines, a.days, a.site, a.country, a.explain)
+    report(lines, a.days, a.site, a.country, a.explain, a.all_sites)
     return 0
 
 

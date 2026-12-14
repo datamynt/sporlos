@@ -215,26 +215,149 @@ class NotMovedTest(CrawlerCase):
         self.assertEqual(self.count(name="review_submit"), 2)
         self.assertEqual(self.count(name="purchase"), 2)
 
-    def test_kill_switch_and_missing_thresholds(self):
+    def test_it_runs_only_for_sites_that_are_opted_in(self):
         self.history(DAY)
         self.crawl(DAY, 60)
-        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_FILTER": "0"}):
-            self.assertIsNone(self.close())
-        env = {k: v for k, v in os.environ.items() if k != "SPORLOS_CRAWLER_FACTOR"}
+        pid = self.site["public_id"]
+        for value in ("", "someone-else", f"other,{pid}x"):
+            with self.subTest(on_sites=value), mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_ON_SITES": value}):
+                self.assertIsNone(self.close())
+        env = {k: v for k, v in os.environ.items() if k != "SPORLOS_CRAWLER_ON_SITES"}
         with mock.patch.dict(os.environ, env, clear=True):
-            self.assertIsNone(crawlers.settings())
-            self.assertFalse(crawlers.enabled())
-            self.assertIsNone(self.close())
+            self.assertIsNone(self.close())                       # unset: it runs nowhere
+        self.assertEqual(self.visitors(DAY, "China"), 60)
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_ON_SITES": f"someone-else, {pid}"}):
+            self.assertEqual(self.close()["visitors"], 60)
+
+    def test_global_switch_values(self):
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        for value in ("0", "off", "OFF", "Off", "disabled", "false", "no", "nope", "2", " x "):
+            with self.subTest(filter=value), mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_FILTER": value}):
+                self.assertFalse(crawlers.enabled())
+                self.assertIsNone(self.close(apply=False))
+        for value in ("", "1", "on", "ON", "true", "yes"):
+            with self.subTest(filter=value), mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_FILTER": value}):
+                self.assertTrue(crawlers.enabled())
         self.assertEqual(self.visitors(DAY, "China"), 60)
 
-    def test_one_site_can_be_switched_off(self):
+    def test_missing_threshold_means_off(self):
         self.history(DAY)
         self.crawl(DAY, 60)
-        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_OFF_SITES": f"other, {self.site['public_id']}"}):
+        for name in TEST_ENV:
+            with self.subTest(missing=name):
+                env = {k: v for k, v in os.environ.items() if k != name}
+                with mock.patch.dict(os.environ, env, clear=True):
+                    self.assertIsNone(crawlers.settings())
+                    self.assertIsNone(self.close())
+
+    def test_every_threshold_rejects_zero_negative_nan_inf_and_out_of_range(self):
+        bad = {
+            "SPORLOS_CRAWLER_MIN_COLD": ["0", "-5", "nan", "inf", "9", "2.5", "x", "1e999"],
+            "SPORLOS_CRAWLER_MIN_COLD_NEW": ["0", "-5", "nan", "inf", "29", "x"],      # below MIN_COLD too
+            "SPORLOS_CRAWLER_MIN_SHARE": ["0", "-0.1", "nan", "inf", "0.2", "1.5", "x"],
+            "SPORLOS_CRAWLER_MIN_DIVERSITY": ["0", "-0.1", "nan", "inf", "0.2", "1.5", "x"],
+            "SPORLOS_CRAWLER_FACTOR": ["0", "-4", "nan", "inf", "-inf", "1", "x"],
+            "SPORLOS_CRAWLER_ORDINARY_FACTOR": ["0", "-3", "nan", "inf", "0.5", "x"],
+            "SPORLOS_CRAWLER_MIN_SITE_DAYS": ["0", "-1", "nan", "inf", "15", "x"],
+            "SPORLOS_CRAWLER_MIN_CELL_DAYS": ["0", "-1", "nan", "inf", "15", "x"],
+            "SPORLOS_CRAWLER_HOME_SHARE": ["0", "-0.2", "nan", "inf", "0.9", "1", "x"],
+        }
+        self.assertEqual(set(bad), set(TEST_ENV))
+        self.assertIsNotNone(crawlers.settings())
+        for name, values in bad.items():
+            for v in values:
+                with self.subTest(name=name, value=v), mock.patch.dict(os.environ, {name: v}):
+                    self.assertIsNone(crawlers.settings())
+                    self.assertFalse(crawlers.enabled())
+
+    def test_a_bad_value_is_logged_once_in_one_clear_line(self):
+        crawlers._seen.clear()
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_HOME_SHARE": "nan"}):
+            with self.assertLogs("sporlos", level="WARNING") as cm:
+                crawlers.settings()
+                crawlers.settings()
+        self.assertEqual(cm.output, ["WARNING:sporlos:crawlers: filter OFF: SPORLOS_CRAWLER_HOME_SHARE is not a finite number"])
+
+    def test_nan_home_share_cannot_make_a_campaign_cold_and_moved(self):
+        self.big_home(DAY)
+        for i in range(120):
+            self.event(DAY, f"n{i}", path=f"/kampanje/{i}", country="Norway")
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_HOME_SHARE": "nan"}):
             self.assertIsNone(self.close())
+
+    def test_zero_diversity_cannot_move_a_landing_page_crowd(self):
+        self.history(DAY)
+        for i in range(80):
+            self.event(DAY, f"z{i}", path="/tilbud", country="Sweden")
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_MIN_DIVERSITY": "0"}):
+            self.assertIsNone(self.close())
+
+
+class LoadEventTest(CrawlerCase):
+    """Which events may sit next to a cold visitor's page view: only those the owner lists."""
+
+    def pid(self):
+        return self.site["public_id"]
+
+    def test_without_a_configured_load_event_a_visitor_with_any_event_is_not_cold(self):
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        for value in ("", f"{self.pid()}:something_else", "other:checkout_start"):
+            with self.subTest(load=value), mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_LOAD_EVENTS": value}):
+                self.assertIsNone(self.close())
         self.assertEqual(self.visitors(DAY, "China"), 60)
-        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_OFF_SITES": "someone-else"}):
+
+    def test_a_pageview_only_crowd_needs_no_configuration(self):
+        self.history(DAY)
+        for i in range(60):
+            self.event(DAY, f"p{i}", path=f"/bestill/P{i}")
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_LOAD_EVENTS": ""}):
             self.assertEqual(self.close()["visitors"], 60)
+
+    def test_a_conversion_fired_by_most_of_a_cell_is_never_taken_for_a_page_load(self):
+        # An RSVP mail: nearly everyone who lands submits. No config names it: nobody moves.
+        self.history(DAY)
+        for i in range(78):
+            self.event(DAY, f"r{i}", path=f"/rsvp/{i}", country="Sweden")
+            if i < 70:
+                self.event(DAY, f"r{i}", name="rsvp_submit", path=f"/rsvp/{i}", country="Sweden")
+        self.assertIsNone(self.close())
+        self.assertEqual(self.count(name="rsvp_submit"), 70)
+
+    def test_a_purchase_without_revenue_on_a_thank_you_page_stays(self):
+        self.history(DAY)
+        for i in range(75):
+            self.event(DAY, f"t{i}", path=f"/takk/{i}", country="Sweden")
+            self.event(DAY, f"t{i}", name="purchase", path=f"/takk/{i}", country="Sweden")
+        self.assertIsNone(self.close())
+        self.assertEqual(self.count(name="purchase"), 75)
+
+    def test_only_the_listed_event_is_forgiven(self):
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        self.event(DAY, "x", path="/bestill/X")
+        self.event(DAY, "x", name="checkout_start", path="/bestill/X")
+        self.event(DAY, "x", name="review_submit", path="/bestill/X")
+        self.assertEqual(self.close()["visitors"], 60)
+        self.assertEqual(self.count(name="review_submit"), 1)
+
+    def test_load_event_config_is_parsed_defensively(self):
+        pid = self.pid()
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_LOAD_EVENTS":
+                                          f"{pid}:a, {pid}:b,bad,:c,d:,x'y:z,{pid}:pageview, w:q%"}):
+            self.assertEqual(crawlers.load_events(), {pid: frozenset({"a", "b"})})
+
+    def test_a_load_event_and_an_action_share_the_second_so_timing_cannot_separate_them(self):
+        """Why the list is explicit. Measured on the real crawler and on real visitors alike:
+        the page-load event fires in the same second as the page view, and a purchase on a
+        thank-you page fires on load too."""
+        self.history(DAY)
+        self.crawl(DAY, 3)
+        with store._cursor() as cur:
+            cur.execute(f"SELECT COUNT(DISTINCT ts) AS n FROM events WHERE site_id = {store.P} AND visitor_hash = {store.P}",
+                        (self.sid, f"c{DAY}-China-0"))
+            self.assertEqual(cur.fetchone()["n"], 1)
 
 
 class WhoStaysTest(CrawlerCase):
@@ -414,10 +537,10 @@ class RuleUnitTest(unittest.TestCase):
         self.assertEqual(len(moved(self.day_cells(DAY))), 1)
         self.assertEqual(moved(self.day_cells(DAY, cold=49, visitors=50, paths=49)), [])                # floor, no history
         self.assertEqual(len(moved(self.day_cells(DAY, cold=50, visitors=50, paths=50))), 1)
-        self.assertEqual(moved(self.day_cells(DAY, cold=60, visitors=101, paths=60)), [])               # < 60 % of the cell
-        self.assertEqual(len(moved(self.day_cells(DAY, cold=60, visitors=100, paths=60))), 1)
-        self.assertEqual(moved(self.day_cells(DAY, cold=100, visitors=110, paths=74)), [])              # pages
-        self.assertEqual(len(moved(self.day_cells(DAY, cold=100, visitors=110, paths=75))), 1)
+        self.assertEqual(moved(self.day_cells(DAY, cold=60, visitors=110, paths=60)), [])               # not most of the cell
+        self.assertEqual(len(moved(self.day_cells(DAY, cold=60, visitors=109, paths=60))), 1)
+        self.assertEqual(moved(self.day_cells(DAY, cold=100, visitors=110, paths=69)), [])              # pages
+        self.assertEqual(len(moved(self.day_cells(DAY, cold=100, visitors=110, paths=70))), 1)
         self.assertEqual(moved(self.day_cells(DAY, country="Norway")), [])                              # home market
         self.assertEqual(moved(self.day_cells(DAY, site=2)), [])                                        # no history for site 2
 
@@ -433,8 +556,8 @@ class RuleUnitTest(unittest.TestCase):
         hist = [Cell(1, _d(DAY, b), "Sweden", "desktop", "Chrome", "Windows", 10, 8, 8) for b in range(1, 9)]
         today = lambda cold: Cell(1, DAY, "Sweden", "desktop", "Chrome", "Windows", cold + 2, cold, cold)  # noqa: E731
         site = self.old_site()
-        self.assertEqual(evaluate(site + hist + [today(39)], days=[DAY], cfg=c), [])       # 5 x 8 = 40
-        self.assertEqual(len(evaluate(site + hist + [today(40)], days=[DAY], cfg=c)), 1)
+        self.assertEqual(evaluate(site + hist + [today(31)], days=[DAY], cfg=c), [])       # factor x 8 = 32
+        self.assertEqual(len(evaluate(site + hist + [today(32)], days=[DAY], cfg=c)), 1)
         # with only a day or two of history the cell is "new": the higher floor applies
         thin = hist[:1]
         self.assertEqual(evaluate(site + thin + [today(49)], days=[DAY], cfg=c), [])
@@ -453,21 +576,21 @@ class RuleUnitTest(unittest.TestCase):
     def test_a_crawler_under_the_floor_does_raise_the_bar_for_itself(self):
         # The known limit: what was never flagged stays in the baseline.
         hist = [self.china(b, 25, 4) for b in range(1, 12)]       # under the floor every day
-        self.assertEqual(evaluate(self.big_home() + hist + [self.china(0, 120, 4)], days=[DAY], cfg=cfg()), [])   # 5 x 25
-        self.assertEqual(len(evaluate(self.big_home() + hist + [self.china(0, 125, 4)], days=[DAY], cfg=cfg())), 1)
+        self.assertEqual(evaluate(self.big_home() + hist + [self.china(0, 99, 4)], days=[DAY], cfg=cfg()), [])    # factor x 25
+        self.assertEqual(len(evaluate(self.big_home() + hist + [self.china(0, 100, 4)], days=[DAY], cfg=cfg())), 1)
 
     def test_two_page_residue_raises_the_ordinary_bar_by_the_ordinary_factor_only(self):
         hist = [Cell(1, _d(DAY, b), "China", "desktop", "Chrome", "Windows", 30, 0, 0) for b in range(1, 12)]
         today = lambda cold: Cell(1, DAY, "China", "desktop", "Chrome", "Windows", cold, cold, cold)  # noqa: E731
-        self.assertEqual(evaluate(self.big_home() + hist + [today(59)], days=[DAY], cfg=cfg()), [])    # 2 x 30
-        self.assertEqual(len(evaluate(self.big_home() + hist + [today(60)], days=[DAY], cfg=cfg())), 1)
+        self.assertEqual(evaluate(self.big_home() + hist + [today(89)], days=[DAY], cfg=cfg()), [])    # ordinary factor x 30
+        self.assertEqual(len(evaluate(self.big_home() + hist + [today(90)], days=[DAY], cfg=cfg())), 1)
 
     def test_a_busy_cell_is_judged_against_its_ordinary_crowd(self):
         busy = [Cell(1, _d(DAY, b), "Sweden", "desktop", "Chrome", "Windows", 60, 0, 0) for b in range(1, 9)]
         home = self.big_home(per_day=600)
         today = lambda cold, vis: Cell(1, DAY, "Sweden", "desktop", "Chrome", "Windows", vis, cold, cold)  # noqa: E731
-        self.assertEqual(evaluate(home + busy + [today(70, 130)], days=[DAY], cfg=cfg()), [])
-        self.assertEqual(len(evaluate(home + busy + [today(130, 190)], days=[DAY], cfg=cfg())), 1)
+        self.assertEqual(evaluate(home + busy + [today(170, 230)], days=[DAY], cfg=cfg()), [])
+        self.assertEqual(len(evaluate(home + busy + [today(180, 240)], days=[DAY], cfg=cfg())), 1)
 
     def test_a_crawlers_own_country_does_not_become_a_home_market(self):
         # China's two-page visitors would make it 30 % of the ordinary audience, but those
@@ -508,7 +631,7 @@ class DryRunMatchesTheAppTest(CrawlerCase):
         via_app = crawlers.fetch_cells(self.sid, _d(DAY, 28), DAY, c)
         where = f"site_id = {self.sid} AND ts >= '{_d(DAY, 28)} 00:00:00' AND ts < '{_d(DAY, -1)} 00:00:00'"
         with store._cursor() as cur:
-            cur.execute(crawlers.cells_sql(where, c.load_share))
+            cur.execute(crawlers.cells_sql(where, crawlers.load_events()))
             via_literal = [crawlers.cell_from_row(r) for r in cur.fetchall()]
         self.assertEqual(sorted(via_app, key=repr), sorted(via_literal, key=repr))
         dry = self.script("crawler_dryrun")
@@ -528,21 +651,79 @@ class DryRunMatchesTheAppTest(CrawlerCase):
         dry = self.script("crawler_dryrun2")
         sql = dry.build_sql(21)
         self.assertIn("to_char(ts AT TIME ZONE 'UTC'", sql)
-        self.assertIn("strpos(", sql)                       # the Postgres dialect, not SQLite's instr()
+        self.assertIn("jsonb_array_elements(", sql)         # the Postgres dialect, not SQLite's json_each()
+        self.assertNotIn("json_each", sql)
         for word in ("INSERT", "UPDATE", "DELETE", "CREATE", "DROP", "ALTER", "TRUNCATE", "TEMP"):
             self.assertNotIn(word, sql.upper())
         with mock.patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(SystemExit):
                 dry.build_sql(21)
 
-    def test_goals_and_funnels_are_read_the_same_way_in_both_dialects(self):
-        # the funnel step text the SQL looks for is what store.create_funnel writes
-        store.create_funnel(self.sid, "f", [{"type": "path", "value": "/"}, {"type": "event", "value": "pay"}])
+    def test_report_judges_only_opted_in_sites_unless_asked(self):
+        import contextlib
+        import io
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        dry = self.script("crawler_dryrun3")
+        c = cfg()
+        with store._cursor() as cur:
+            cur.execute(crawlers.cells_sql(f"site_id = {self.sid}", crawlers.load_events()))
+            cells = [crawlers.cell_from_row(r) for r in cur.fetchall()]
+        lines = [f"S|{self.sid}|{self.site['public_id']}"] + [
+            "|".join(["C", str(x.site_id), x.day, x.country or "", x.device or "", x.browser or "", x.os or "",
+                      str(x.visitors), str(x.cold), str(x.paths)]) for x in cells]
+
+        class Fixed(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.strptime("2026-12-12", "%Y-%m-%d").replace(tzinfo=tz)
+
+        def run(**kw):
+            out = io.StringIO()
+            with mock.patch.object(dry, "datetime", Fixed), contextlib.redirect_stdout(out):
+                dry.report(lines, 5, None, "Norway", **kw)
+            return out.getvalue()
+
+        opted = run()
+        self.assertIn(f"{self.sid:>7} | ", opted)
+        self.assertIn("60 |", opted.replace("  ", " "))                 # judged: would reclassify 60
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_ON_SITES": "someone-else"}):
+            not_opted = run()
+            self.assertIn("0 opted in", not_opted)
+            self.assertNotIn("60 |", not_opted.replace("  ", " "))
+            self.assertIn("ALL", run(all_sites=True))
+        self.assertIsNotNone(c)
+
+    def test_the_funnel_step_is_parsed_not_substring_matched(self):
+        # create_funnel stores json.dumps(steps): non-ASCII text is escaped as \\uXXXX, so a
+        # substring match on the raw JSON would never find "/påmelding".
+        store.create_funnel(self.sid, "f", [{"type": "path", "value": "/"}, {"type": "path", "value": "/påmelding"}])
         with store._cursor() as cur:
             cur.execute(f"SELECT steps FROM funnels WHERE site_id = {store.P}", (self.sid,))
             steps = cur.fetchone()["steps"]
-        self.assertIn('"type": "event", "value": "pay"', steps)
-        self.assertEqual(json.loads(steps)[1]["value"], "pay")
+        self.assertIn("\\u00e5", steps)
+        self.assertNotIn("påmelding", steps)
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        for i in range(5):                                            # cold in every other respect
+            self.event(DAY, f"q{i}", path="/påmelding")
+        res = self.close()
+        self.assertEqual(res["visitors"], 60)
+        self.assertEqual(self.visitors(DAY, "China"), 5)
+
+    def test_a_non_ascii_funnel_event_step_is_matched_too(self):
+        store.create_funnel(self.sid, "f", [{"type": "path", "value": "/"}, {"type": "event", "value": "påmelding"}])
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        with store._cursor() as cur:
+            cur.execute(f"SELECT COUNT(*) AS n FROM ({crawlers._facts_cte('site_id = ' + str(self.sid), crawlers.load_events())} "
+                        "SELECT id FROM ev WHERE prot = 1) t")
+            self.assertEqual(cur.fetchone()["n"], 0)
+        self.event(DAY, "s", name="påmelding", path="/arr/1")
+        with store._cursor() as cur:
+            cur.execute(f"SELECT COUNT(*) AS n FROM ({crawlers._facts_cte('site_id = ' + str(self.sid), crawlers.load_events())} "
+                        "SELECT id FROM ev WHERE prot = 1) t")
+            self.assertEqual(cur.fetchone()["n"], 1)
 
 
 class LabelTest(unittest.TestCase):

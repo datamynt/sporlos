@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -1346,16 +1347,34 @@ def funnel_stats(site_id: int, days: int = 7) -> list[dict]:
     return out
 
 
+log = logging.getLogger("sporlos")
+
+
+class DayLockBusy(Exception):
+    """The (site, day) lock was not free within LOCK_WAIT_SECONDS."""
+
+
+LOCK_WAIT_SECONDS = 60.0
+
+
 def lock_day(cur, site_id: int, day: str) -> None:
     """Postgres: a transaction-scoped advisory lock on (site, day), held until the
     caller's transaction ends. compute_rollup and app.crawlers.close_day both take it, so
     a day's events are never reclassified while its rollup is being written, and a rollup
-    never sees a half-reclassified day. SQLite has one writer at a time: nothing to do."""
-    if _USE_PG:
-        cur.execute(
-            "SELECT pg_advisory_xact_lock(%s, %s)",
-            (int(site_id), datetime.strptime(day, "%Y-%m-%d").toordinal()),
-        )
+    never sees a half-reclassified day. The wait is bounded (LOCK_WAIT_SECONDS, polled):
+    after that DayLockBusy is raised instead of a rollup job hanging behind another one.
+    SQLite has one writer at a time: nothing to do."""
+    if not _USE_PG:
+        return
+    args = (int(site_id), datetime.strptime(day, "%Y-%m-%d").toordinal())
+    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+    while True:
+        cur.execute("SELECT pg_try_advisory_xact_lock(%s, %s) AS ok", args)
+        if cur.fetchone()["ok"]:
+            return
+        if time.monotonic() >= deadline:
+            raise DayLockBusy(f"site {site_id} day {day}")
+        time.sleep(0.2)
 
 
 def compute_rollup(site_id: int, day: str) -> dict:
@@ -1410,7 +1429,14 @@ def rollup_all(day: str | None = None, report: list[str] | None = None) -> tuple
         # Before the day's numbers are fixed (and anchored): browser-like catalogue
         # crawlers go to the robot count. Skips a day that already has a rollup row.
         crawlers.close_day_safely(sid, day, report)
-        compute_rollup(sid, day)
+        try:
+            compute_rollup(sid, day)
+        except DayLockBusy:
+            # Another rollup or pass for this very site and day is still running. Skip it
+            # (visibly) instead of stalling every site behind it; `manage rollup <day>` repeats it.
+            log.warning("rollup: day lock busy, skipped site=%s day=%s", sid, day)
+            if report is not None:
+                report.append(f"rollup: SKIPPED site={sid} day={day} (day lock busy; rerun manage rollup {day})")
     return len(ids), day
 
 

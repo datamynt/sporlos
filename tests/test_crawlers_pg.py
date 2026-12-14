@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -57,6 +58,22 @@ class PostgresDeletePathTest(_Base):
         store.create_funnel(self.sid, "f", [{"type": "path", "value": "/"},
                                             {"type": "event", "value": "checkout_start"}])
         self.assertIsNone(self.close())
+
+    def test_the_first_funnel_step_does_not_protect_on_postgres(self):
+        store.create_funnel(self.sid, "f", [{"type": "event", "value": "checkout_start"},
+                                            {"type": "event", "value": "purchase"}])
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        self.assertEqual(self.close()["visitors"], 60)
+
+    def test_non_ascii_funnel_steps_are_parsed_on_postgres(self):
+        store.create_funnel(self.sid, "f", [{"type": "path", "value": "/"}, {"type": "path", "value": "/påmelding"}])
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        for i in range(5):
+            self.event(DAY, f"q{i}", path="/påmelding")
+        self.assertEqual(self.close()["visitors"], 60)
+        self.assertEqual(self.visitors(DAY, "China"), 5)
 
 
 @unittest.skipUnless(_PG, "SPORLOS_TEST_PG not set")
@@ -113,6 +130,34 @@ class PostgresLockTest(_Base):
         self.assertIsNone(self.close())
         self.assertEqual(self.count(name="checkout_start"), 70)
         self.assertEqual(store.get_rollup(self.sid, DAY)["rollup_hash"], before["rollup_hash"])
+
+    def test_a_busy_lock_is_waited_for_only_a_bounded_time(self):
+        held, release = threading.Event(), threading.Event()
+
+        def holder():
+            with store._cursor() as cur:
+                store.lock_day(cur, self.sid, DAY)
+                held.set()
+                release.wait(30)
+
+        t = threading.Thread(target=holder)
+        t.start()
+        self.assertTrue(held.wait(20))
+        try:
+            with mock.patch.object(store, "LOCK_WAIT_SECONDS", 1.0):
+                t0 = time.monotonic()
+                with self.assertRaises(store.DayLockBusy):
+                    store.compute_rollup(self.sid, DAY)
+                self.assertLess(time.monotonic() - t0, 10)
+                lines: list[str] = []
+                store.rollup_all(DAY, lines)         # does not raise: the busy site is skipped, visibly
+                self.assertIn(f"rollup: SKIPPED site={self.sid} day={DAY} (day lock busy; rerun manage rollup {DAY})", lines)
+        finally:
+            release.set()
+            t.join(20)
+        self.assertIsNone(store.get_rollup(self.sid, DAY))
+        store.compute_rollup(self.sid, DAY)          # free again
+        self.assertIsNotNone(store.get_rollup(self.sid, DAY))
 
     def test_the_lock_is_per_site_and_day(self):
         with store._cursor() as cur_a:

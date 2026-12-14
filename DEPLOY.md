@@ -169,3 +169,19 @@ container runs on start. Once after the first deploy, fill in the days still in 
 docker compose -f docker-compose.b550.yml exec -T app python -m app.manage backfill-breakdowns          # dry run: counts
 docker compose -f docker-compose.b550.yml exec -T app python -m app.manage backfill-breakdowns --apply  # idempotent
 ```
+
+## Catalogue-crawler filter (opt-in, off by default)
+`app/crawlers.py` moves browser-like catalogue crawlers to the robot count at the nightly rollup.
+It does nothing until the owner switches it on, and merging never does that. On b550 the pull-cron
+runs `docker compose up -d --build`, which recreates the container and re-reads `.env`, so a
+half-edited `.env` goes live at the next unrelated merge. Therefore:
+1. Merge and deploy with **none** of the `SPORLOS_CRAWLER_*` names set in `.env`.
+2. Later, as one deliberate step: edit `.env` in a single save with all of `SPORLOS_CRAWLER_MIN_COLD`,
+   `_MIN_COLD_NEW`, `_MIN_SHARE`, `_MIN_DIVERSITY`, `_FACTOR`, `_ORDINARY_FACTOR`, `_MIN_SITE_DAYS`,
+   `_MIN_CELL_DAYS`, `_HOME_SHARE` (values from the owner, not published), plus
+   `SPORLOS_CRAWLER_ON_SITES=<public_id>,...` and, if the site fires a page-load event,
+   `SPORLOS_CRAWLER_LOAD_EVENTS=<public_id>:<event>`; then
+   `docker compose -f docker-compose.b550.yml up -d --force-recreate app`.
+3. Check `~/sporlos-anchor.log` after the next 03:12 UTC rollup for `crawlers: moved ...` lines.
+Rollback: empty `SPORLOS_CRAWLER_ON_SITES` (or set `SPORLOS_CRAWLER_FILTER=0`) and recreate the
+container; days already moved stay moved. Dry run (read only): `scripts/crawler_dryrun.py`.

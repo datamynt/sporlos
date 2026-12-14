@@ -15,10 +15,14 @@ What it does
 ------------
 A visitor (one hash on one UTC day) is COLD when it came with no referrer and no utm
 parameter, viewed exactly one page (not the home page), has a country, and did nothing
-else: its only other events are page-load events that nearly every cold visitor of the
-same group also fires. It is never cold when it has a revenue event, any event_items
-row, an event that is rare in its group, or an event or page that is one of the site's
-goals or a funnel step after the first.
+else: at most two further events, each a page-load event THE OWNER HAS LISTED for that
+site (SPORLOS_CRAWLER_LOAD_EVENTS; default none, so a cold visitor has a page view and
+nothing else). Event names are never guessed from the data: an event most visitors of a
+group fire may be a conversion (an RSVP, a purchase on a thank-you page), and timing
+cannot tell the two apart (both fire in the same second as the page view). A visitor is
+never cold when it has a revenue event, any event_items row, or an event or page that is
+one of the site's goals or a funnel step after the first (funnel steps are parsed from
+their JSON, so non-ASCII names match).
 
 A CELL is one site, one day, one country and one device + browser + OS combination. A
 cell is a catalogue crawl when its cold visitors
@@ -33,7 +37,7 @@ bot_daily as class "script", agent "catalogue", in one transaction. Everyone els
 cell stays.
 
 The numbers are NOT in this file. Like the sign-up guard they live in the environment
-(.env, see .env.example): without all of them set the filter is off. Nothing public tells
+(.env, see .env.example): without all of them set (and valid) the filter is off. Nothing public tells
 a crawler's author how many visitors, or how many different pages, stay under the line.
 
 Days it touches
@@ -45,6 +49,17 @@ the same per-(site, day) lock (store.lock_day), and never afterwards: a day with
 row, anchored or not, is left alone, so what the dashboard shows stays equal to what was
 anchored. A rollup written early by hand therefore switches the filter off for that day.
 
+Opt-in
+------
+The filter runs only for sites whose public id is listed in SPORLOS_CRAWLER_ON_SITES
+(empty or unset: it runs nowhere). The rule cannot tell a catalogue walk from a crowd
+that was sent per-recipient links with no utm: a personalised mail, SMS or QR code to a
+country that is not the site's home market, a podcast with per-listener codes heard
+abroad, a periodic newsletter to a foreign audience (the baseline is a median, so a
+weekly spike is a spike every week), or domestic mail on a site whose audience is spread
+so evenly that no country counts as home. Those people look exactly like the crawler.
+A site owner therefore chooses the filter knowingly, for a site where that cannot happen.
+
 What it cannot see (known limits)
 ---------------------------------
 * A crawler under the floor of a cell, or one that sends two pages per visitor, is
@@ -54,6 +69,8 @@ What it cannot see (known limits)
   crawling is normal, but this only works for what was flagged.
 * Waves spread so thin over countries and browser combinations that no cell has a crowd.
 * A crawler in a country that carries the site's ordinary audience.
+* A crawler whose visitors fire an event the owner has not listed as a page-load event:
+  they are not cold, so nothing is moved (the safe side).
 
 Privacy. Nothing new is stored: no table, column or identifier. The group query reads
 columns that already exist in `events` and returns counts; the member query returns
@@ -64,7 +81,9 @@ their rows and count them. No IP, UA string or fingerprint is read or written.
 from __future__ import annotations
 
 import logging
+import math
 import os
+import re
 import statistics
 from collections import defaultdict
 from dataclasses import dataclass, fields
@@ -95,53 +114,122 @@ class Settings:
     min_site_days: int      # days with traffic on the site among the baseline days
     min_cell_days: int      # days with traffic in the cell for its history to count as usable
     home_share: float       # a country with at least this share of the site's ordinary visitors is exempt
-    load_share: float       # an event carried by at least this share of a group is a page-load event
 
 
 _ENV = {
-    "min_cold": ("SPORLOS_CRAWLER_MIN_COLD", int),
-    "min_cold_new": ("SPORLOS_CRAWLER_MIN_COLD_NEW", int),
-    "min_share": ("SPORLOS_CRAWLER_MIN_SHARE", float),
-    "min_diversity": ("SPORLOS_CRAWLER_MIN_DIVERSITY", float),
-    "factor": ("SPORLOS_CRAWLER_FACTOR", float),
-    "ordinary_factor": ("SPORLOS_CRAWLER_ORDINARY_FACTOR", float),
-    "min_site_days": ("SPORLOS_CRAWLER_MIN_SITE_DAYS", int),
-    "min_cell_days": ("SPORLOS_CRAWLER_MIN_CELL_DAYS", int),
-    "home_share": ("SPORLOS_CRAWLER_HOME_SHARE", float),
-    "load_share": ("SPORLOS_CRAWLER_LOAD_SHARE", float),
+    "min_cold": "SPORLOS_CRAWLER_MIN_COLD",
+    "min_cold_new": "SPORLOS_CRAWLER_MIN_COLD_NEW",
+    "min_share": "SPORLOS_CRAWLER_MIN_SHARE",
+    "min_diversity": "SPORLOS_CRAWLER_MIN_DIVERSITY",
+    "factor": "SPORLOS_CRAWLER_FACTOR",
+    "ordinary_factor": "SPORLOS_CRAWLER_ORDINARY_FACTOR",
+    "min_site_days": "SPORLOS_CRAWLER_MIN_SITE_DAYS",
+    "min_cell_days": "SPORLOS_CRAWLER_MIN_CELL_DAYS",
+    "home_share": "SPORLOS_CRAWLER_HOME_SHARE",
 }
+
+# Sanity range of every value, as (kind, low, high), both ends inclusive. A value outside
+# it (or 0, negative, nan, inf, not a number) switches the filter OFF with one log line:
+# a typo must never make the rule wider than intended.
+_RANGE = {
+    "min_cold": (int, 10, 1_000_000),
+    "min_cold_new": (int, 10, 1_000_000),
+    "min_share": (float, 0.5, 1.0),
+    "min_diversity": (float, 0.5, 1.0),
+    "factor": (float, 2.0, 1000.0),
+    "ordinary_factor": (float, 1.0, 1000.0),
+    "min_site_days": (int, 1, BASELINE_DAYS),
+    "min_cell_days": (int, 1, BASELINE_DAYS),
+    "home_share": (float, 0.01, 0.5),
+}
+
+_TOKEN = re.compile(r"^[A-Za-z0-9_.:\-]+$")   # public ids and event names in the config: nothing else
+_seen: set[str] = set()
+
+
+def _warn_once(msg: str) -> None:
+    if msg not in _seen:
+        _seen.add(msg)
+        log.warning("crawlers: %s", msg)
 
 
 def settings() -> Settings | None:
-    """The thresholds from the environment, or None when any of them is missing or not a
-    number (then the filter does nothing). Read per call."""
+    """The thresholds from the environment, or None (then the filter does nothing) when any
+    is missing, not a finite number or outside its sanity range. Read per call."""
     vals = {}
     for f in fields(Settings):
-        name, cast = _ENV[f.name]
+        name = _ENV[f.name]
+        kind, lo, hi = _RANGE[f.name]
         raw = os.environ.get(name, "").strip()
         if not raw:
-            return None
+            return None                                  # not configured: silently off
         try:
-            vals[f.name] = cast(raw)
+            x = int(raw) if kind is int else float(raw)
         except ValueError:
+            _warn_once(f"filter OFF: {name} is not a number")
             return None
+        if kind is float and not math.isfinite(x):
+            _warn_once(f"filter OFF: {name} is not a finite number")
+            return None
+        if not (lo <= x <= hi):
+            _warn_once(f"filter OFF: {name} is outside its allowed range")
+            return None
+        vals[f.name] = x
     s = Settings(**vals)
-    if not (0 < s.load_share <= 1) or s.min_cold < 1:
+    if s.min_cold_new < s.min_cold:
+        _warn_once("filter OFF: SPORLOS_CRAWLER_MIN_COLD_NEW is lower than SPORLOS_CRAWLER_MIN_COLD")
         return None
     return s
 
 
 def enabled() -> bool:
-    """SPORLOS_CRAWLER_FILTER=0 turns it off for every site; no thresholds also means off."""
-    off = os.environ.get("SPORLOS_CRAWLER_FILTER", "1").strip().lower() in ("0", "false", "no")
-    return not off and settings() is not None
+    """The global switch: SPORLOS_CRAWLER_FILTER unset, empty or 1/on/true/yes leaves the
+    filter to the other settings; ANY other value (0, off, OFF, disabled, a typo) turns it
+    off for every site. Without valid thresholds it is off as well."""
+    raw = os.environ.get("SPORLOS_CRAWLER_FILTER", "").strip().lower()
+    if raw not in ("", "1", "on", "true", "yes"):
+        return False
+    return settings() is not None
 
 
-def site_exempt(site_id: int) -> bool:
-    """SPORLOS_CRAWLER_OFF_SITES=<public_id>,<public_id>: sites the filter skips. A site's
-    public_id already exists, so this needs no schema change."""
-    raw = os.environ.get("SPORLOS_CRAWLER_OFF_SITES", "")
-    ids = {x.strip() for x in raw.split(",") if x.strip()}
+def _tokens(raw: str) -> list[str]:
+    return [x.strip() for x in raw.split(",") if x.strip()]
+
+
+def on_sites() -> frozenset[str]:
+    """SPORLOS_CRAWLER_ON_SITES=<public_id>,<public_id>: the ONLY sites the filter runs
+    for. Empty or unset: it runs nowhere. A site owner chooses it knowingly (see
+    "What it cannot see")."""
+    out = set()
+    for t in _tokens(os.environ.get("SPORLOS_CRAWLER_ON_SITES", "")):
+        if _TOKEN.match(t):
+            out.add(t)
+        else:
+            _warn_once("SPORLOS_CRAWLER_ON_SITES: an entry with unsupported characters is ignored")
+    return frozenset(out)
+
+
+def load_events() -> dict[str, frozenset[str]]:
+    """SPORLOS_CRAWLER_LOAD_EVENTS=<public_id>:<event>,<public_id>:<event>,...: the event
+    names a site's own page code fires on page load (like a shop's checkout_start on an
+    order page). Only these may sit next to a cold visitor's page view. List an event
+    here only if it is NOT something a person does (a submit, a purchase, a sign-up): a
+    listed event is invisible to the rule. Default for a site: none, so a cold visitor
+    has a page view and nothing else."""
+    out: dict[str, set[str]] = {}
+    for t in _tokens(os.environ.get("SPORLOS_CRAWLER_LOAD_EVENTS", "")):
+        pid, _, name = t.partition(":")
+        if _TOKEN.match(pid) and name and _TOKEN.match(name) and name != "pageview":
+            out.setdefault(pid, set()).add(name)
+        else:
+            _warn_once("SPORLOS_CRAWLER_LOAD_EVENTS: an entry that is not <public_id>:<event> is ignored")
+    return {k: frozenset(v) for k, v in out.items()}
+
+
+def site_enabled(site_id: int) -> bool:
+    """True only for a site listed in SPORLOS_CRAWLER_ON_SITES (public ids already exist,
+    so this needs no schema change)."""
+    ids = on_sites()
     if not ids:
         return False
     with store._cursor() as cur:
@@ -256,13 +344,44 @@ def _day_expr(pg: bool | None = None) -> str:
     return "to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD')" if pg else "substr(ts, 1, 10)"
 
 
-def _facts_cte(where: str, load_share: float, pg: bool | None = None) -> str:
+def _lit(x: str) -> str:
+    """A string literal for config tokens; they are validated to a safe alphabet already."""
+    assert _TOKEN.match(x), x
+    return "'" + x + "'"
+
+
+def _load_pred(load: dict[str, frozenset[str]]) -> str:
+    """SQL predicate on `s` (the site) and `vn` (a non-pageview event name): the event is
+    one of the site's configured page-load events."""
+    parts = [
+        f"(s.public_id = {_lit(pid)} AND vn.name IN ({', '.join(_lit(n) for n in sorted(names))}))"
+        for pid, names in sorted(load.items()) if names
+    ]
+    return "(" + " OR ".join(parts) + ")" if parts else "(1 = 0)"
+
+
+def _facts_cte(where: str, load: dict[str, frozenset[str]], pg: bool | None = None) -> str:
     """The CTEs shared by the group query and the member query. `where` is a predicate on
     `events` (the caller owns its parameters; it appears once). `cold` has one row per
-    (site, day, visitor hash) that is a cold visitor."""
+    (site, day, visitor hash) that is a cold visitor. `load`: the per-site page-load
+    events (load_events()); anything else next to the page view makes a visitor not cold.
+
+    Funnel steps are parsed as JSON, not substring-matched: create_funnel stores
+    json.dumps(steps), which escapes non-ASCII names (\\u00e5), so a raw match would miss them."""
     pg = store._USE_PG if pg is None else pg
-    rest = "substr(f.steps, strpos(f.steps, '}'))" if pg else "substr(f.steps, instr(f.steps, '}'))"
-    find = "strpos" if pg else "instr"
+    if pg:
+        funnel_hit = """EXISTS (SELECT 1 FROM funnels f,
+                    jsonb_array_elements(f.steps::jsonb) WITH ORDINALITY AS e(step, n)
+                  WHERE f.site_id = events.site_id AND e.n > 1 AND (
+                    (events.name <> 'pageview' AND e.step->>'type' = 'event' AND e.step->>'value' = events.name)
+                 OR (events.name = 'pageview' AND e.step->>'type' = 'path' AND e.step->>'value' = events.path)))"""
+    else:
+        funnel_hit = """EXISTS (SELECT 1 FROM funnels f, json_each(f.steps) e
+                  WHERE f.site_id = events.site_id AND e.key > 0 AND (
+                    (events.name <> 'pageview' AND json_extract(e.value, '$.type') = 'event'
+                       AND json_extract(e.value, '$.value') = events.name)
+                 OR (events.name = 'pageview' AND json_extract(e.value, '$.type') = 'path'
+                       AND json_extract(e.value, '$.value') = events.path)))"""
     return f"""
 WITH ev AS (
   SELECT id, site_id, {_day_expr(pg)} AS day, visitor_hash, name, path, referrer_src,
@@ -274,11 +393,7 @@ WITH ev AS (
          CASE WHEN EXISTS (SELECT 1 FROM goals g WHERE g.site_id = events.site_id AND (
                     (g.match_type = 'event' AND events.name <> 'pageview' AND g.match_value = events.name)
                  OR (g.match_type = 'path' AND events.name = 'pageview' AND g.match_value = events.path)))
-                OR EXISTS (SELECT 1 FROM funnels f WHERE f.site_id = events.site_id AND (
-                    (events.name <> 'pageview'
-                       AND {find}({rest}, '"type": "event", "value": "' || events.name || '"') > 0)
-                 OR (events.name = 'pageview'
-                       AND {find}({rest}, '"type": "path", "value": "' || events.path || '"') > 0)))
+                OR {funnel_hit}
               THEN 1 ELSE 0 END AS prot
   FROM events WHERE {where}
 ), v AS (
@@ -298,30 +413,17 @@ WITH ev AS (
                     AND items = 0 AND prot = 0 AND country <> '' AND path <> '/'
 ), vn AS (
   SELECT DISTINCT site_id, day, visitor_hash, name FROM ev WHERE name <> 'pageview'
-), cc AS (
-  SELECT site_id, day, country, device, browser, os, COUNT(*) AS n
-  FROM cand GROUP BY site_id, day, country, device, browser, os
-), cn AS (
-  SELECT c.site_id, c.day, c.country, c.device, c.browser, c.os, vn.name, COUNT(*) AS n
-  FROM cand c JOIN vn ON vn.site_id = c.site_id AND vn.day = c.day AND vn.visitor_hash = c.visitor_hash
-  GROUP BY c.site_id, c.day, c.country, c.device, c.browser, c.os, vn.name
-), ld AS (
-  SELECT cn.* FROM cn JOIN cc ON cc.site_id = cn.site_id AND cc.day = cn.day AND cc.country = cn.country
-    AND cc.device = cn.device AND cc.browser = cn.browser AND cc.os = cn.os
-  WHERE cn.n >= {float(load_share)!r} * cc.n
 ), cold AS (
   SELECT c.* FROM cand c WHERE NOT EXISTS (
     SELECT 1 FROM vn WHERE vn.site_id = c.site_id AND vn.day = c.day AND vn.visitor_hash = c.visitor_hash
-      AND NOT EXISTS (SELECT 1 FROM ld WHERE ld.site_id = c.site_id AND ld.day = c.day
-        AND ld.country = c.country AND ld.device = c.device AND ld.browser = c.browser
-        AND ld.os = c.os AND ld.name = vn.name))
+      AND NOT EXISTS (SELECT 1 FROM sites s WHERE s.id = vn.site_id AND {_load_pred(load)}))
 )"""
 
 
-def cells_sql(where: str, load_share: float, pg: bool | None = None) -> str:
+def cells_sql(where: str, load: dict[str, frozenset[str]], pg: bool | None = None) -> str:
     """The group query: one row per cell with its counts. Shared by the nightly pass and
     the dry-run script, so what is reported is what would be moved."""
-    return _facts_cte(where, load_share, pg) + """
+    return _facts_cte(where, load, pg) + """
 SELECT v.site_id, v.day, v.country, v.device, v.browser, v.os,
        COUNT(*) AS visitors,
        SUM(CASE WHEN cold.visitor_hash IS NOT NULL THEN 1 ELSE 0 END) AS cold,
@@ -331,10 +433,12 @@ WHERE v.pv >= 1
 GROUP BY v.site_id, v.day, v.country, v.device, v.browser, v.os"""
 
 
-def members_sql(where: str, load_share: float, pg: bool | None = None) -> str:
-    """Every event of every cold visitor (id, daily hash, page, cell): one statement, so
-    what is counted and what is deleted come from the same snapshot."""
-    return _facts_cte(where, load_share, pg) + """
+def members_sql(where: str, load: dict[str, frozenset[str]], pg: bool | None = None) -> str:
+    """Every event of every cold visitor (id, daily hash, page, cell), in one statement.
+    The deletes that follow are separate statements, but they are by id, inside the same
+    transaction and under the day's lock; an event that arrives in between is simply left
+    alone (the READ COMMITTED reading of 'when in doubt, count')."""
+    return _facts_cte(where, load, pg) + """
 SELECT ev.id AS id, c.visitor_hash AS visitor_hash, c.path AS path,
        c.country AS country, c.device AS device, c.browser AS browser, c.os AS os
 FROM ev JOIN cold c ON c.site_id = ev.site_id AND c.day = ev.day AND c.visitor_hash = ev.visitor_hash"""
@@ -359,7 +463,7 @@ def fetch_cells(site_id: int, first_day: str, last_day: str, cfg: Settings | Non
     """Cells of one site for the days first_day..last_day inclusive (UTC)."""
     cfg = cfg or settings()
     start, end = _window(first_day, last_day)
-    sql = cells_sql(_WHERE, cfg.load_share)
+    sql = cells_sql(_WHERE, load_events())
 
     def run(c):
         c.execute(sql, (site_id, start, end))
@@ -392,7 +496,7 @@ def _after_lock() -> None:
 def close_day(site_id: int, day: str, *, apply: bool = True, cfg: Settings | None = None) -> dict | None:
     """Move one completed day's catalogue crawlers to the robot count, if the day is open.
 
-    Returns None when the filter is off, the site is exempt, the day is not over, the day
+    Returns None when the filter is off, the site is not opted in, the day is not over, the day
     already has a rollup row or nothing matches; else
     {"site_id", "day", "visitors", "events", "cells": [{country, device, browser, os,
     visitors, hits, pages}]}. With apply=False nothing is written and the same numbers are
@@ -402,7 +506,7 @@ def close_day(site_id: int, day: str, *, apply: bool = True, cfg: Settings | Non
     lock, which compute_rollup takes too: the rollup either runs entirely before (and the
     day is left alone) or entirely after (and sees the clean day)."""
     cfg = cfg or settings()
-    if cfg is None or not enabled() or not completed(day) or site_exempt(site_id):
+    if cfg is None or not enabled() or not completed(day) or not site_enabled(site_id):
         return None
     start, end = _window(day, day)
     with store._cursor() as cur:
@@ -415,7 +519,7 @@ def close_day(site_id: int, day: str, *, apply: bool = True, cfg: Settings | Non
         if not found:
             return None
         keys = {c.key for c in found}
-        cur.execute(members_sql(_WHERE, cfg.load_share), (site_id, start, end))
+        cur.execute(members_sql(_WHERE, load_events()), (site_id, start, end))
         rows = [r for r in cur.fetchall()
                 if (site_id, r["country"] or None, r["device"] or None, r["browser"] or None, r["os"] or None) in keys]
         if not rows:
@@ -473,6 +577,11 @@ def close_day_safely(site_id: int, day: str, report: list[str] | None = None) ->
     lines of what was moved go to `report` when given, else to the log."""
     try:
         res = close_day(site_id, day)
+    except store.DayLockBusy:
+        log.warning("crawlers: day lock busy, pass skipped for site %s day %s", site_id, day)
+        if report is not None:
+            report.append(f"crawlers: SKIPPED site={site_id} day={day} (day lock busy)")
+        return None
     except Exception as exc:
         log.exception("crawlers: close_day failed for site %s day %s", site_id, day)
         if report is not None:     # so a day sealed unfiltered after an error is visible in the cron log

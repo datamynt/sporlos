@@ -15,14 +15,13 @@ from unittest import mock
 TEST_ENV = {
     "SPORLOS_CRAWLER_MIN_COLD": "30",
     "SPORLOS_CRAWLER_MIN_COLD_NEW": "50",
-    "SPORLOS_CRAWLER_MIN_SHARE": "0.6",
-    "SPORLOS_CRAWLER_MIN_DIVERSITY": "0.75",
-    "SPORLOS_CRAWLER_FACTOR": "5",
-    "SPORLOS_CRAWLER_ORDINARY_FACTOR": "2",
+    "SPORLOS_CRAWLER_MIN_SHARE": "0.55",
+    "SPORLOS_CRAWLER_MIN_DIVERSITY": "0.7",
+    "SPORLOS_CRAWLER_FACTOR": "4",
+    "SPORLOS_CRAWLER_ORDINARY_FACTOR": "3",
     "SPORLOS_CRAWLER_MIN_SITE_DAYS": "3",
     "SPORLOS_CRAWLER_MIN_CELL_DAYS": "2",
-    "SPORLOS_CRAWLER_HOME_SHARE": "0.15",
-    "SPORLOS_CRAWLER_LOAD_SHARE": "0.8",
+    "SPORLOS_CRAWLER_HOME_SHARE": "0.2",
 }
 
 DAY = "2026-12-10"
@@ -44,12 +43,17 @@ def make_case(store, crawlers):
             store.init_db()
 
         def setUp(self):
-            patcher = mock.patch.dict(os.environ, TEST_ENV)
-            patcher.start()
-            self.addCleanup(patcher.stop)
             tenant = store.create_tenant("Crawler test")
             self.site = store.create_site(tenant, f"shop-{os.urandom(4).hex()}.example")
             self.sid = self.site["id"]
+            pid = self.site["public_id"]
+            patcher = mock.patch.dict(os.environ, {
+                **TEST_ENV,
+                "SPORLOS_CRAWLER_ON_SITES": pid,                         # opted in
+                "SPORLOS_CRAWLER_LOAD_EVENTS": f"{pid}:checkout_start",  # the shop's page-load event
+            })
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
         # -- data helpers ----------------------------------------------------------
 
