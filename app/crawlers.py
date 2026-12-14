@@ -473,8 +473,10 @@ def close_day_safely(site_id: int, day: str, report: list[str] | None = None) ->
     lines of what was moved go to `report` when given, else to the log."""
     try:
         res = close_day(site_id, day)
-    except Exception:
+    except Exception as exc:
         log.exception("crawlers: close_day failed for site %s day %s", site_id, day)
+        if report is not None:     # so a day sealed unfiltered after an error is visible in the cron log
+            report.append(f"crawlers: FAILED site={site_id} day={day} error={type(exc).__name__}")
         return None
     if res:
         lines = report_lines(res)

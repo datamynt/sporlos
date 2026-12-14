@@ -380,6 +380,15 @@ class ClosedDaysOnlyTest(CrawlerCase):
         self.assertEqual(store.get_rollup(self.sid, DAY)["rollup_hash"], r["rollup_hash"])
         self.assertEqual(self.visitors(DAY, "China"), 40)
 
+    def test_a_failing_pass_is_reported_and_does_not_stop_the_rollup(self):
+        self.history(DAY)
+        self.crawl(DAY, 70)
+        lines: list[str] = []
+        with mock.patch.object(crawlers, "close_day", side_effect=RuntimeError("boom")):
+            store.rollup_all(DAY, lines)
+        self.assertIn(f"crawlers: FAILED site={self.sid} day={DAY} error=RuntimeError", lines)
+        self.assertIsNotNone(store.get_rollup(self.sid, DAY))     # sealed unfiltered, but visibly
+
     def test_other_days_are_not_judged_by_this_day(self):
         self.history(DAY)
         self.crawl(_d(DAY, 2), 80)
