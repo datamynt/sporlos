@@ -1391,7 +1391,11 @@ def rollup_all(day: str | None = None) -> tuple[int, str]:
     with _cursor() as cur:
         cur.execute("SELECT id FROM sites")
         ids = [r["id"] for r in cur.fetchall()]
+    from app import crawlers
     for sid in ids:
+        # Before the day's numbers are fixed (and anchored): browser-like catalogue
+        # crawlers go to the robot count. Skips a day that already has a rollup row.
+        crawlers.close_day_safely(sid, day)
         compute_rollup(sid, day)
     return len(ids), day
 
