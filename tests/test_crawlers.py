@@ -90,6 +90,17 @@ class CaughtTest(CrawlerCase):
             self.event(DAY, f"dup{i}", path="/bestill/PKG_0")
         self.assertEqual(self.close()["visitors"], 100)
 
+    def test_every_row_of_a_moved_visitor_goes_even_one_without_a_country(self):
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        self.event(DAY, "partial", path="/bestill/PARTIAL")
+        self.event(DAY, "partial", name="checkout_start", path="/bestill/PARTIAL", country=None)
+        self.assertEqual(self.count(visitor_hash="partial"), 2)
+        res = self.close()
+        self.assertEqual((res["visitors"], res["events"]), (61, 122))
+        self.assertEqual(self.count(visitor_hash="partial"), 0)
+        self.assertEqual(self.bot_n(), [("script", "catalogue", 122)])
+
     def test_the_cell_key_decides_not_the_whole_country(self):
         self.history(DAY)
         self.crawl(DAY, 60, ua=CHROME, prefix="a")
@@ -406,6 +417,38 @@ class OptInBoundaryTest(CrawlerCase):
         with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_FILTER": "off"}), mock.patch.object(store, "lock_day") as lock:
             store.compute_rollup(self.sid, DAY)       # listed, but the filter is switched off
             lock.assert_not_called()
+
+    def test_retention_counts_only_the_days_it_really_sealed(self):
+        old = (datetime.now(timezone.utc) - timedelta(days=100)).strftime("%Y-%m-%d")
+        older = (datetime.now(timezone.utc) - timedelta(days=101)).strftime("%Y-%m-%d")
+        self.event(old, "r1", path="/gammel")
+        self.event(older, "r2", path="/eldre")
+        real = store.compute_rollup
+
+        def busy_for_one(sid, day):
+            if sid == self.sid and day == older:
+                raise store.DayLockBusy("x")
+            return real(sid, day)
+
+        def rollup_rows():
+            with store._cursor() as cur:
+                cur.execute("SELECT COUNT(*) AS n FROM daily_rollups")
+                return cur.fetchone()["n"]
+
+        before = rollup_rows()
+        with mock.patch.object(store, "compute_rollup", side_effect=busy_for_one):
+            deleted, sealed = store.retention_sweep(90)
+        self.assertEqual(deleted, 0)
+        self.assertEqual(sealed, rollup_rows() - before)       # what was reported is what was sealed
+        self.assertGreaterEqual(sealed, 1)
+        with store._cursor() as cur:
+            cur.execute("SELECT 1 AS x FROM daily_rollups WHERE site_id = " + store.P + " AND day = " + store.P, (self.sid, older))
+            self.assertIsNone(cur.fetchone())                   # the busy one is not sealed
+        before = rollup_rows()
+        deleted, sealed = store.retention_sweep(90)             # free again: the rest is sealed, then deleted
+        self.assertEqual(sealed, rollup_rows() - before)
+        self.assertGreaterEqual(sealed, 1)
+        self.assertGreaterEqual(deleted, 2)
 
     def test_retention_and_burst_survive_a_busy_day(self):
         old = (datetime.now(timezone.utc) - timedelta(days=100)).strftime("%Y-%m-%d")
@@ -877,6 +920,19 @@ class DryRunMatchesTheAppTest(CrawlerCase):
         res = self.close()
         self.assertEqual(res["visitors"], 60)
         self.assertEqual(self.visitors(DAY, "China"), 5)
+
+    def test_a_number_valued_funnel_step_protects_like_text(self):
+        # json_extract returns an INTEGER for {"value": 5} on SQLite; Postgres' ->> gives text.
+        pid = self.site["public_id"]
+        store.create_funnel(self.sid, "f", [{"type": "path", "value": "/"}, {"type": "event", "value": 5}])
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        for i in range(4):
+            self.event(DAY, f"n{i}", path=f"/n/{i}")
+            self.event(DAY, f"n{i}", name="5", path=f"/n/{i}")
+        with mock.patch.dict(os.environ, {"SPORLOS_CRAWLER_LOAD_EVENTS": f"{pid}:checkout_start,{pid}:5"}):
+            self.assertEqual(self.close()["visitors"], 60)
+        self.assertEqual(self.count(name="5"), 4)
 
     def test_a_non_ascii_funnel_event_step_is_matched_too(self):
         store.create_funnel(self.sid, "f", [{"type": "path", "value": "/"}, {"type": "event", "value": "påmelding"}])

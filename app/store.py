@@ -1694,14 +1694,16 @@ def retention_sweep(days: int = 90) -> tuple[int, int]:
         have = {(r["site_id"], str(r["day"])) for r in cur.fetchall()}
     missing = [c for c in candidates if c not in have]
     busy = False
+    sealed = 0
     for site_id, day in missing:
         try:
             compute_rollup(site_id, day)  # writes the day's breakdowns too
+            sealed += 1
         except DayLockBusy:               # only a site the crawler filter runs for can be busy
             log.warning("retention: day lock busy for site=%s day=%s; deleting nothing tonight", site_id, day)
             busy = True
     if busy:
-        return 0, len(missing)            # nothing is deleted before every old day is sealed; retried tomorrow
+        return 0, sealed                  # nothing is deleted before every old day is sealed; retried tomorrow
     # The per-day breakdowns (app/history.py) outlive the raw rows. Any day about to
     # lose its events or robot rows without them (missed nightly runs, data from
     # before the table existed) gets them now. Not counted in the return value.
@@ -1720,7 +1722,7 @@ def retention_sweep(days: int = 90) -> tuple[int, int]:
         # Robot counts are aggregates (no personal data), pruned on the same clock so
         # the table stays bounded; dashboard and API read at most 30 days back.
         cur.execute(f"DELETE FROM bot_daily WHERE day < {P}", (cutoff_day,))
-    return deleted, len(missing)
+    return deleted, sealed
 
 
 def resolve_site(public_id: str) -> dict | None:

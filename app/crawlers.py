@@ -393,7 +393,8 @@ def _facts_cte(where: str, load: dict[str, frozenset[str]], pg: bool | None = No
              THEN f.steps::jsonb ELSE '[]'::jsonb END) WITH ORDINALITY AS e(step, n)
     WHERE e.n > 1 AND jsonb_typeof(e.step) = 'object'"""
     else:
-        steps = """SELECT f.site_id, json_extract(e.value, '$.type') AS kind, json_extract(e.value, '$.value') AS val
+        steps = """SELECT f.site_id, CAST(json_extract(e.value, '$.type') AS TEXT) AS kind,
+           CAST(json_extract(e.value, '$.value') AS TEXT) AS val
     FROM funnels f, json_each(CASE WHEN json_valid(f.steps) AND json_type(f.steps) = 'array'
                                    THEN f.steps ELSE '[]' END) e
     WHERE e.key > 0 AND e.type = 'object'"""
