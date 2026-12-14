@@ -181,9 +181,9 @@ class NotMovedTest(CrawlerCase):
         for b in range(1, 12):
             self.ordinary(_d(DAY, b), 2, country="Sweden")
             self.crawl(_d(DAY, b), 30, country="Sweden")
-        self.crawl(DAY, 100, country="Sweden")        # over three times as many as usual, but not 5x
+        self.crawl(DAY, 100, country="Sweden")        # well above usual, but below the factor
         self.assertIsNone(self.close())
-        self.crawl(DAY, 60, country="Sweden", prefix="more", start=200)   # 160: 5x and more
+        self.crawl(DAY, 60, country="Sweden", prefix="more", start=200)   # 160: above the factor
         self.assertEqual(self.close()["visitors"], 160)
 
     def test_other_device_cells_do_not_pool(self):
