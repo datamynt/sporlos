@@ -136,8 +136,11 @@ def main(argv: list[str]) -> int:
 
     if cmd == "rollup":
         day = argv[1] if len(argv) > 1 else None
-        n, d = store.rollup_all(day)
+        moved: list[str] = []
+        n, d = store.rollup_all(day, moved)
         print(f"rollup kjørt for {n} sites, dag {d}")
+        for line in moved:  # lands in the cron log, which is the owner's durable record
+            print(line)
         # Normally the first event after midnight has already done this.
         print(f"salts: {store.purge_old_salts()} old row(s) deleted")
         return 0

@@ -1,0 +1,133 @@
+"""Postgres-only tests for the catalogue-crawler pass: the delete path with real types, and
+the per-(site, day) advisory lock that keeps a rollup and a reclassification apart.
+
+Skipped unless SPORLOS_TEST_PG points at a throwaway database. The rest of the suite is
+SQLite, so without this variable CI does NOT cover these two things. Run it by hand:
+
+    docker run -d --rm --name sporlos-test-pg -e POSTGRES_PASSWORD=t \\
+        -e POSTGRES_USER=sporlos -e POSTGRES_DB=sporlos -p 127.0.0.1:55439:5432 postgres:16
+    SPORLOS_TEST_PG=postgresql://sporlos:t@127.0.0.1:55439/sporlos \\
+        .venv/bin/python3 -m unittest tests.test_crawlers_pg -v < /dev/null
+
+Must run in its own process: store.py picks its backend at import time.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import unittest
+from unittest import mock
+
+_PG = os.environ.get("SPORLOS_TEST_PG")
+if _PG:
+    os.environ["DATABASE_URL"] = _PG
+    from app import crawlers, store  # noqa: E402
+    from tests.crawler_helpers import DAY, make_case  # noqa: E402
+
+    _Base = make_case(store, crawlers)
+else:  # pragma: no cover
+    _Base = unittest.TestCase
+
+
+@unittest.skipUnless(_PG, "SPORLOS_TEST_PG not set")
+class PostgresDeletePathTest(_Base):
+    def test_the_nightly_pass_on_postgres(self):
+        self.history(DAY)
+        self.ordinary(DAY, 6)
+        self.crawl(DAY, 70)
+        self.event(DAY, "cart", path="/bestill/C1", items=2)
+        self.event(DAY, "cart", name="checkout_start", path="/bestill/C1")
+        dry = self.close(apply=False)
+        self.assertEqual((dry["visitors"], dry["events"]), (70, 140))
+        self.assertEqual(self.count(), 6 * 16 + 12 + 140 + 2)
+        res = self.close()
+        self.assertEqual((res["visitors"], res["events"]), (70, 140))
+        self.assertEqual(self.bot_n(), [("script", "catalogue", 140)])
+        self.assertEqual(self.count("event_items"), 2)
+        self.assertIsNone(self.close())
+        lines: list[str] = []
+        store.rollup_all(DAY, lines)
+        self.assertEqual(store.get_rollup(self.sid, DAY)["visitors"], 7)
+        self.assertIsNone(self.close())             # the row exists now
+
+    def test_goal_and_funnel_protection_in_postgres_sql(self):
+        self.history(DAY)
+        self.crawl(DAY, 60)
+        store.create_funnel(self.sid, "f", [{"type": "path", "value": "/"},
+                                            {"type": "event", "value": "checkout_start"}])
+        self.assertIsNone(self.close())
+
+
+@unittest.skipUnless(_PG, "SPORLOS_TEST_PG not set")
+class PostgresLockTest(_Base):
+    """The race the review reproduced: a second connection commits compute_rollup (and an
+    anchor) between close_day's check and its delete, leaving an anchored row that counts
+    the crawlers twice. With the lock, the rollup waits for the whole pass (and sees the
+    clean day), or the pass finds the row and leaves the day alone."""
+
+    def test_rollup_started_during_the_pass_waits_and_sees_the_clean_day(self):
+        self.history(DAY)
+        self.ordinary(DAY, 6)
+        self.crawl(DAY, 70)
+        inside, release = threading.Event(), threading.Event()
+        order: list[str] = []
+
+        def hold():
+            inside.set()
+            order.append("pass holds the lock")
+            release.wait(20)
+
+        def run_pass():
+            with mock.patch.object(crawlers, "_after_lock", hold):
+                crawlers.close_day(self.sid, DAY)
+            order.append("pass committed")
+
+        def run_rollup():
+            store.compute_rollup(self.sid, DAY)
+            order.append("rollup committed")
+
+        a = threading.Thread(target=run_pass)
+        a.start()
+        self.assertTrue(inside.wait(20))
+        b = threading.Thread(target=run_rollup)
+        b.start()
+        b.join(1.5)
+        self.assertTrue(b.is_alive(), "compute_rollup must wait for the day's lock")
+        self.assertIsNone(store.get_rollup(self.sid, DAY))
+        release.set()
+        a.join(20)
+        b.join(20)
+        self.assertEqual(order, ["pass holds the lock", "pass committed", "rollup committed"])
+        r = store.get_rollup(self.sid, DAY)
+        self.assertEqual(r["visitors"], 6)
+        self.assertEqual(r["pageviews"], 12)
+
+    def test_a_rollup_that_committed_first_is_respected(self):
+        self.history(DAY)
+        self.crawl(DAY, 70)
+        store.compute_rollup(self.sid, DAY)
+        with store._cursor() as cur:               # and the anchor job ran
+            cur.execute("UPDATE daily_rollups SET txid = 'tx1' WHERE site_id = %s", (self.sid,))
+        before = store.get_rollup(self.sid, DAY)
+        self.assertIsNone(self.close())
+        self.assertEqual(self.count(name="checkout_start"), 70)
+        self.assertEqual(store.get_rollup(self.sid, DAY)["rollup_hash"], before["rollup_hash"])
+
+    def test_the_lock_is_per_site_and_day(self):
+        with store._cursor() as cur_a:
+            store.lock_day(cur_a, self.sid, DAY)
+            done = []
+
+            def other():
+                store.compute_rollup(self.sid, "2026-12-09")        # another day of the same site
+                done.append(1)
+
+            t = threading.Thread(target=other)
+            t.start()
+            t.join(10)
+            self.assertEqual(done, [1])
+
+
+if __name__ == "__main__":
+    unittest.main()

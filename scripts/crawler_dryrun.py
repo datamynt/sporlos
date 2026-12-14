@@ -5,6 +5,9 @@ read only, counts only.
 Two steps, because the production database is reached with psql over ssh and nothing
 here may write to it:
 
+    # 0. the thresholds come from the environment (the same SPORLOS_CRAWLER_* as .env);
+    #    without them the script stops, like the filter itself
+    set -a; . /path/to/the/crawler/env/file; set +a
     # 1. emit SELECT-only SQL (same group query the nightly pass runs: crawlers.cells_sql)
     .venv/bin/python3 scripts/crawler_dryrun.py sql --days 21 > /var/tmp/q.sql
 
@@ -41,7 +44,10 @@ def _days(n: int) -> list[str]:
 def build_sql(n_days: int) -> str:
     """SELECT-only statements: site ids, which days have a rollup (and an anchor), and the
     cells for the judged days plus the baseline window before them."""
-    first = (datetime.now(timezone.utc).date() - timedelta(days=n_days - 1 + crawlers.BASELINE_DAYS)).isoformat()
+    cfg = crawlers.settings()
+    if cfg is None:
+        raise SystemExit("crawler_dryrun: the SPORLOS_CRAWLER_* thresholds are not set in the environment")
+    first = (datetime.now(timezone.utc).date() - timedelta(days=n_days - 1 + crawlers.HISTORY_DAYS)).isoformat()
     tomorrow = (datetime.now(timezone.utc).date() + timedelta(days=1)).isoformat()
     where = f"ts >= '{first} 00:00:00+00' AND ts < '{tomorrow} 00:00:00+00'"
     judged_from = _days(n_days)[0]
@@ -49,7 +55,7 @@ def build_sql(n_days: int) -> str:
         "SELECT 'S', id, public_id FROM sites;\n"
         "SELECT 'R', site_id, day, CASE WHEN txid IS NOT NULL THEN 1 ELSE 0 END "
         f"FROM daily_rollups WHERE day >= '{judged_from}';\n"
-        f"SELECT 'C', t.* FROM ({crawlers.cells_sql(where, pg=True)}) t;\n"
+        f"SELECT 'C', t.* FROM ({crawlers.cells_sql(where, cfg.load_share, pg=True)}) t;\n"
     )
 
 
@@ -69,9 +75,11 @@ def parse(lines) -> tuple[dict[int, str], dict[tuple[int, str], bool], list[craw
     return public, rollups, cells
 
 
-def report(lines, n_days: int, site: str | None, country: str) -> None:
+def report(lines, n_days: int, site: str | None, country: str, explain: bool = False) -> None:
     public, rollups, cells = parse(lines)
     days = _days(n_days)
+    if crawlers.settings() is None:
+        raise SystemExit("crawler_dryrun: the SPORLOS_CRAWLER_* thresholds are not set in the environment")
     found = crawlers.evaluate(cells, days=days)
     moved: dict[tuple[int, str], int] = defaultdict(int)
     moved_country: dict[tuple[int, str, str], int] = defaultdict(int)
@@ -85,13 +93,21 @@ def report(lines, n_days: int, site: str | None, country: str) -> None:
             visitors[(c.site_id, c.day)] += c.visitors
             by_country[(c.site_id, c.day, c.country or "")] += c.visitors
 
-    print(f"== per site, last {n_days} days (UTC), rule defaults {crawlers.settings()}")
+    print(f"== per site, last {n_days} days (UTC)")
     print("site_id | visitors | would reclassify | of which on sealed days | days hit")
     for sid in sorted({k[0] for k in visitors}):
         tot = sum(v for (s, _d), v in visitors.items() if s == sid)
         hit = {d: m for (s, d), m in moved.items() if s == sid}
         sealed = sum(m for d, m in hit.items() if (sid, d) in rollups)
         print(f"{sid:>7} | {tot:>8} | {sum(hit.values()):>16} | {sealed:>23} | {len(hit)}")
+
+    if explain:
+        print("\n== every (site, day, cell) the rule would move")
+        print("site | day | state | country | cell | visitors in cell | cold | cold share | pages per cold")
+        for c in sorted(found, key=lambda c: (c.site_id, c.day, -c.cold)):
+            st = "open" if (c.site_id, c.day) not in rollups else ("anchored" if rollups[(c.site_id, c.day)] else "rollup")
+            print(f"{c.site_id} | {c.day} | {st} | {c.country} | {c.device}/{c.browser}/{c.os} | "
+                  f"{c.visitors} | {c.cold} | {c.cold / c.visitors:.0%} | {c.paths / c.cold:.2f}")
 
     if site:
         sid = next((i for i, p in public.items() if p == site), None)
@@ -122,12 +138,13 @@ def main() -> int:
     ap.add_argument("--days", type=int, default=21)
     ap.add_argument("--site", help="public_id: add a per-day table for this site")
     ap.add_argument("--country", default="Norway")
+    ap.add_argument("--explain", action="store_true", help="list every cell the rule would move")
     a = ap.parse_args()
     if a.mode == "sql":
         sys.stdout.write(build_sql(a.days))
         return 0
     lines = open(a.file).readlines() if a.file else sys.stdin.readlines()
-    report(lines, a.days, a.site, a.country)
+    report(lines, a.days, a.site, a.country, a.explain)
     return 0
 
 

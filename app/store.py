@@ -1346,6 +1346,18 @@ def funnel_stats(site_id: int, days: int = 7) -> list[dict]:
     return out
 
 
+def lock_day(cur, site_id: int, day: str) -> None:
+    """Postgres: a transaction-scoped advisory lock on (site, day), held until the
+    caller's transaction ends. compute_rollup and app.crawlers.close_day both take it, so
+    a day's events are never reclassified while its rollup is being written, and a rollup
+    never sees a half-reclassified day. SQLite has one writer at a time: nothing to do."""
+    if _USE_PG:
+        cur.execute(
+            "SELECT pg_advisory_xact_lock(%s, %s)",
+            (int(site_id), datetime.strptime(day, "%Y-%m-%d").toordinal()),
+        )
+
+
 def compute_rollup(site_id: int, day: str) -> dict:
     """Beregn + lagre dags-aggregat for én site/dag, med sha256 av kanonisk JSON.
     Hashen er det som forankres on-chain (B2) for å gjøre tallene uforanderlige."""
@@ -1354,6 +1366,7 @@ def compute_rollup(site_id: int, day: str) -> dict:
     base = f"site_id = {P} AND ts >= {P} AND ts < {P} AND name = 'pageview'"
     a = (site_id, start, end)
     with _cursor() as cur:
+        lock_day(cur, site_id, day)
         cur.execute(f"SELECT COUNT(*) AS n FROM events WHERE {base}", a)
         pv = cur.fetchone()["n"]
         cur.execute(f"SELECT COUNT(DISTINCT visitor_hash) AS n FROM events WHERE {base}", a)
@@ -1384,8 +1397,9 @@ def compute_rollup(site_id: int, day: str) -> dict:
     return {**payload, "rollup_hash": h}
 
 
-def rollup_all(day: str | None = None) -> tuple[int, str]:
-    """Rollup for alle sites for en dag (default i går, UTC). Kjøres nattlig via cron."""
+def rollup_all(day: str | None = None, report: list[str] | None = None) -> tuple[int, str]:
+    """Rollup for alle sites for en dag (default i går, UTC). Kjøres nattlig via cron.
+    `report`: collects one line per cell the crawler pass moved (manage rollup prints them)."""
     if day is None:
         day = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%d")
     with _cursor() as cur:
@@ -1395,7 +1409,7 @@ def rollup_all(day: str | None = None) -> tuple[int, str]:
     for sid in ids:
         # Before the day's numbers are fixed (and anchored): browser-like catalogue
         # crawlers go to the robot count. Skips a day that already has a rollup row.
-        crawlers.close_day_safely(sid, day)
+        crawlers.close_day_safely(sid, day, report)
         compute_rollup(sid, day)
     return len(ids), day
 
