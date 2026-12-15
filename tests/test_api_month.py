@@ -21,6 +21,7 @@ from starlette.routing import Route  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from app import api, store  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 
 def _month(offset: int) -> str:
@@ -30,6 +31,10 @@ def _month(offset: int) -> str:
     while m < 1:
         y, m = y - 1, m + 12
     return f"{y:04d}-{m:02d}"
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class ApiMonthTest(unittest.TestCase):

@@ -24,6 +24,7 @@ from app.useragent import (
     classify_ua,
     signed_agent,
 )
+from tests.isolation import isolate_module  # noqa: E402
 
 IP = "84.208.10.20"
 TODAY = lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d")  # noqa: E731
@@ -36,6 +37,10 @@ SLACK = "Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)"
 HEADLESS = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/140.0 Safari/537.36"
 IPHONE = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 SOGOU_BROWSER = "Mozilla/5.0 (Windows NT 10.0; WOW64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/86.0 Safari/537.36 SE 2.X MetaSr 1.0 Sogou"
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class ClassifyTest(unittest.TestCase):

@@ -20,12 +20,14 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from app import main, store, vipps  # noqa: E402
 from app.auth import hash_password  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 CREATED: list[str] = []
 STATUS: dict[str, str] = {}
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
     vipps.configured = lambda: True
 

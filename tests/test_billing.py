@@ -23,6 +23,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from app import main, mailer, notify, pricing, store, vipps  # noqa: E402
 from app.auth import hash_password  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 SENT: list[tuple[str, str, str]] = []
 CHECKOUTS: list[dict] = []
@@ -81,6 +82,7 @@ class _FakeStripe:
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
     mailer.send = lambda to, subject, body: SENT.append((to, subject, body)) or True
     main.stripe = _FakeStripe

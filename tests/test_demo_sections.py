@@ -23,6 +23,7 @@ os.environ.pop("DATABASE_URL", None)
 from starlette.testclient import TestClient  # noqa: E402
 
 from app import botcount, main, store  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 TODAY = lambda: datetime.now(timezone.utc).strftime("%Y-%m-%d")  # noqa: E731
 
@@ -36,6 +37,7 @@ SECTIONS = {
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
 
 

@@ -24,6 +24,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from app import main, mask_stored, store  # noqa: E402
 from app.pathmask import is_id_like, mask_label, mask_path  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
 
@@ -33,6 +34,10 @@ UUID = "123e4567-e89b-42d3-a456-426614174000"
 ICCID = "8900000000000000017"
 B64URL = "Zq3_Xk9-pL2mN8vR4tY7wQ"  # separators split it into runs shorter than 16
 B58 = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT"
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class MaskPathTest(unittest.TestCase):

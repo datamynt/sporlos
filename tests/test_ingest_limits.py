@@ -20,8 +20,13 @@ os.environ.pop("DATABASE_URL", None)
 from starlette.testclient import TestClient  # noqa: E402
 
 from app import main, store  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36"
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class IngestTestCase(unittest.TestCase):

@@ -31,6 +31,7 @@ else:
     os.environ["SPORLOS_DB"] = _TMP_DB.name
 
 from app import manage, store  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 P = store.P
 NOW = datetime(2026, 10, 21, 12, 0, 0, tzinfo=timezone.utc)
@@ -44,6 +45,7 @@ def ts(dt: datetime) -> str:
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
 
 
@@ -246,11 +248,14 @@ class EnforceTest(Base):
         self.assertEqual(res["counts"]["deleted_accounts"], 0)
 
     def test_expired_reset_links_go_only_with_enforce(self):
+        # create_reset_token() deletes every row that has expired by the REAL clock, so both
+        # tokens must exist before any expiry is moved to the test's fixed NOW; backdating the
+        # first one and then creating the second made the test depend on today's date.
         store.create_reset_token("glemt@example.no")
-        with store._cursor() as cur:
-            cur.execute(f"UPDATE reset_tokens SET expires_at = {P}", (ts(NOW - timedelta(hours=1)),))
         store.create_reset_token("fersk@example.no")
         with store._cursor() as cur:
+            cur.execute(f"UPDATE reset_tokens SET expires_at = {P} WHERE email = {P}",
+                        (ts(NOW - timedelta(hours=1)), "glemt@example.no"))
             cur.execute(f"UPDATE reset_tokens SET expires_at = {P} WHERE email = {P}",
                         (ts(NOW + timedelta(hours=1)), "fersk@example.no"))
         dry = store.purge_dormant(enforce=False, now=NOW)

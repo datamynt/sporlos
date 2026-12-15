@@ -27,6 +27,7 @@ os.environ.pop("DATABASE_URL", None)
 from starlette.testclient import TestClient  # noqa: E402
 
 from app import assist, main, store  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -57,6 +58,7 @@ FALSE_PHRASES = [
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
 
 

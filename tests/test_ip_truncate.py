@@ -15,6 +15,11 @@ from unittest import mock
 from tests.test_ingest_limits import UA, IngestTestCase
 
 from app import main, privacy, store
+from tests.isolation import isolate_module  # noqa: E402
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class TruncateIpTest(unittest.TestCase):

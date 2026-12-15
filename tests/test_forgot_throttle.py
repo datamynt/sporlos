@@ -24,9 +24,11 @@ os.environ["SPORLOS_DB"] = _TMP_DB.name
 os.environ.pop("DATABASE_URL", None)
 
 from app import store  # noqa: E402  (must follow the env setup above)
+from tests.isolation import isolate_module  # noqa: E402
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     # The throttle keys are hashed with the daily salt, and seeding that salt reads
     # `events`. Create the full schema so this file also passes when run on its own.
     store.init_db()
