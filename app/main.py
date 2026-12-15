@@ -4434,6 +4434,8 @@ def _bot_name(agent: str, cls: str) -> str:
         return "automatisert nettleser (webdriver)"
     if agent == "burst":
         return "skraper (mange nye besøk på sekunder)"
+    if agent == "catalogue":
+        return "katalog-skraper (én side hver, ingen kilde)"
     if agent == "fake-ua":
         return "falsk user-agent"
     if agent == "fake-referrer":

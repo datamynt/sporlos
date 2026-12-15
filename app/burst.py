@@ -346,7 +346,10 @@ def backfill(site_id: int, start: datetime, end: datetime, *, apply: bool = Fals
     if apply:
         for r in res:
             for day in r["days"]:
-                store.compute_rollup(r["site_id"], day)
+                try:
+                    store.compute_rollup(r["site_id"], day)
+                except store.DayLockBusy:    # only for a site the crawler filter runs for
+                    log.warning("burst: day lock busy, rollup of site=%s day=%s skipped", r["site_id"], day)
     return res
 
 
