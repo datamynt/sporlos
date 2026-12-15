@@ -37,6 +37,7 @@ from starlette.routing import Route  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from app import api, botcount, history, main, manage, store  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 P = store.P
 SPAN = 420  # days of synthetic history: covers a 365-day window and part of the one before
@@ -51,6 +52,7 @@ def _day(ago: int) -> str:
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
 
 

@@ -25,6 +25,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from app import main, store, vipps  # noqa: E402
 from app.auth import hash_password  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 BUTTON = Path(__file__).resolve().parent.parent / "static" / "vipps" / "vipps-betal-med-no.svg"
 # sha256 of the file as published by Vipps (static/vipps/README.md has the source).
@@ -32,6 +33,7 @@ OFFICIAL_SHA256 = "d553aed7645c628fc5075e960921855e854ed23a413cc91c065bbab0b3765
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
     vipps.configured = lambda: True
 

@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover - httpx is in requirements.txt
 
 from starlette.applications import Starlette  # noqa: E402
 from starlette.routing import Route  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 
 def _app():
@@ -42,6 +43,10 @@ def _app():
 
 
 @unittest.skipIf(TestClient is None, "starlette TestClient requires httpx")
+def setUpModule():
+    isolate_module(own_db=True)
+
+
 class CreateSiteApiTest(unittest.TestCase):
     def setUp(self):
         self._tmpdir = tempfile.TemporaryDirectory()

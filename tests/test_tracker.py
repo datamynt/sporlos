@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import unittest
 from pathlib import Path
+from tests.isolation import isolate_module  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "tracker" / "sporlos.js"
@@ -28,6 +29,10 @@ def run(build: Path, scenario: str) -> list[dict]:
         capture_output=True, stdin=subprocess.DEVNULL, check=True, timeout=30,
     )
     return json.loads(out.stdout)
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class MinifiedBuildTest(unittest.TestCase):

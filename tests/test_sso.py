@@ -29,6 +29,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from app import innlogg, main, mailer, store  # noqa: E402
 from app.auth import hash_password  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 SENT: list[tuple[str, str, str]] = []
 NEXT: dict = {}
@@ -47,6 +48,7 @@ async def _fake_finish(provider, intent_id, intent_token):
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
     innlogg.start = _fake_start
     innlogg.finish = _fake_finish

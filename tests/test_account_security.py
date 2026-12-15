@@ -23,12 +23,14 @@ from starlette.testclient import TestClient  # noqa: E402
 from app import store  # noqa: E402  (must follow the env setup above)
 from app.auth import hash_password  # noqa: E402
 from app.main import app  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 EMAIL = "eier@example.no"
 PASSWORD = "riktig-hest-batteri"
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
     store.create_account("Test AS", EMAIL, hash_password(PASSWORD))
 

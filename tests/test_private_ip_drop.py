@@ -16,6 +16,7 @@ from unittest import mock
 from tests.test_ingest_limits import IngestTestCase
 
 from app import botcount, main, store
+from tests.isolation import isolate_module  # noqa: E402
 
 PUBLIC = "84.208.10.20"
 PRIVATE = [
@@ -30,6 +31,10 @@ PRIVATE = [
     "::ffff:192.168.1.50",  # IPv4-mapped IPv6
     "::ffff:10.0.0.7",
 ]
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class PrivateIpDropTest(IngestTestCase):

@@ -26,6 +26,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from app import blogg, store  # noqa: E402
 from app import main  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 _NAV_RE = re.compile(r"<nav class=site.*?</nav>", re.S)
 _WRAP_RULE = ".wrap{max-width:980px;margin:0 auto;padding:0 1.3rem}"
@@ -57,6 +58,7 @@ def _nav(html: str) -> str:
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
     tid = store.create_tenant("Demo AS")
     site = store.create_site(tid, "demo.example.no")

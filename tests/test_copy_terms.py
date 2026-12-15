@@ -25,6 +25,7 @@ os.environ.pop("DATABASE_URL", None)
 from starlette.testclient import TestClient  # noqa: E402
 
 from app import blogg, main, pricing, store  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 PAGES = [
     "/", "/sporsmal", "/utviklere", "/personvern", "/vilkar", "/google-analytics-alternativ",
@@ -70,6 +71,7 @@ def _visible(html: str) -> str:
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
 
 

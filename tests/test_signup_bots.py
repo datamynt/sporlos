@@ -23,11 +23,13 @@ os.environ["SPORLOS_SIGNUP_BLOCKED_COMPANIES"] = " Spam Corp ,,acme bot"
 from starlette.testclient import TestClient  # noqa: E402
 
 from app import main, notify, store  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 SENT: list[str] = []
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name, reload=("app.main",))  # the blocklist env is read at import
     store.init_db()
     notify.send_verification = lambda uid, email: SENT.append(email) or True
 

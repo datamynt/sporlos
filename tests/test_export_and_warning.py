@@ -41,6 +41,7 @@ from starlette.testclient import TestClient  # noqa: E402
 from app import export as data_export  # noqa: E402
 from app import mailer, main, manage, notify, store  # noqa: E402
 from app.auth import hash_password  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 P = store.P
 PW = "passord-123"
@@ -57,6 +58,7 @@ def _fake_send(to, subject, body):
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
     store.ensure_retention_schema()
     if not _PG:

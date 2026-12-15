@@ -20,6 +20,7 @@ os.environ.setdefault("SPORLOS_DB", _TMP_DB.name)
 os.environ.pop("DATABASE_URL", None)
 
 from app import privacy, store  # noqa: E402  (must follow the env setup above)
+from tests.isolation import isolate_module  # noqa: E402
 
 SECRET = "test-secret"
 
@@ -48,6 +49,10 @@ def _event(site_id: int, vhash: str, ts: str) -> None:
             "INSERT INTO events (site_id, ts, name, path, visitor_hash) VALUES (?, ?, 'pageview', '/', ?)",
             (site_id, ts, vhash),
         )
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class DailySaltTest(unittest.TestCase):

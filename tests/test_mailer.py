@@ -14,6 +14,11 @@ os.environ["SMTP_HOST"] = "smtp.test.invalid"
 os.environ["MAIL_FROM"] = "post@sporlos.no"
 
 from app import mailer  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
+
+
+def setUpModule():
+    isolate_module()
 
 
 class _FakeSMTP:

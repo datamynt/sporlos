@@ -16,9 +16,14 @@ from tests.test_ingest_limits import UA, IngestTestCase
 from app import main
 from app.datacenter import datacenter_asn
 from app.useragent import bot_match
+from tests.isolation import isolate_module  # noqa: E402
 
 IP = "84.208.10.20"
 BOT_UA = "curl/8.5.0 (secret-build-9f3a)"
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class DropLogTest(IngestTestCase):

@@ -38,6 +38,7 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from app import innlogg, main, mailer, store  # noqa: E402
 from app.auth import hash_password  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 PW = "passord-123"
 SENT: list[tuple[str, str, str]] = []
@@ -59,6 +60,7 @@ def _fake_send(to, subject, body):
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
     # `anchors` exists only in the Postgres schema; mirror it so its delete path runs here too.
     with store._cursor() as cur:

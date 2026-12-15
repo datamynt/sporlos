@@ -16,6 +16,7 @@ from tests.test_ingest_limits import UA, IngestTestCase
 from app import botcount, burst, datacenter, main, manage, store
 from app.burst import Landing, find_bursts
 from app.useragent import classify_ua, impossible_ua, spoofed_referrer
+from tests.isolation import isolate_module  # noqa: E402
 
 T0 = datetime(2026, 10, 27, 11, 31, 0)
 IP = "84.208.10.20"
@@ -32,6 +33,10 @@ def land(i, path=None, country="US", at=0.0, tagged=False, site=1):
 
 def quiet(site_id, country, start, end, exclude):
     return 0
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class AsnListTest(unittest.TestCase):

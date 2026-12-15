@@ -19,6 +19,7 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 
 from app.main import SecurityHeadersMiddleware
+from tests.isolation import isolate_module  # noqa: E402
 
 
 def _app():
@@ -29,6 +30,10 @@ def _app():
         routes=[Route("/", ok)],
         middleware=[Middleware(SecurityHeadersMiddleware)],
     )
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class SecurityHeadersTest(unittest.TestCase):

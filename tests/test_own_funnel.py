@@ -30,6 +30,7 @@ from starlette.testclient import TestClient  # noqa: E402
 from app import mailer, main, manage, store, vipps  # noqa: E402
 from app.auth import hash_password  # noqa: E402
 from app.pathmask import mask_label  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 SELF_SITE = 'data-site="6LIACtOSP-S7"'
 SESSIONS: dict[str, dict] = {}   # what stripe.checkout.Session.retrieve answers
@@ -67,6 +68,7 @@ class _FakeStripe:
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
     mailer.send = lambda *a, **k: True
     main.stripe = _FakeStripe

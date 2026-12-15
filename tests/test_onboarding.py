@@ -25,9 +25,11 @@ from starlette.testclient import TestClient  # noqa: E402
 
 from app import mailer, main, store  # noqa: E402
 from app.auth import hash_password  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
 
 
 def setUpModule():
+    isolate_module(_TMP_DB.name)
     store.init_db()
     mailer.send = lambda *a, **k: True
 

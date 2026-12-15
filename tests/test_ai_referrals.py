@@ -21,6 +21,11 @@ import unittest
 os.environ.pop("DATABASE_URL", None)
 
 from app import store  # noqa: E402
+from tests.isolation import isolate_module  # noqa: E402
+
+
+def setUpModule():
+    isolate_module(own_db=True)
 
 
 class AiReferralsTest(unittest.TestCase):
