@@ -117,6 +117,14 @@ CREATE TABLE IF NOT EXISTS goals (
     match_value TEXT NOT NULL,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS site_notes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    site_id INTEGER NOT NULL REFERENCES sites(id),
+    day TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS site_notes_site_day ON site_notes (site_id, day);
 CREATE TABLE IF NOT EXISTS funnels (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     site_id INTEGER NOT NULL REFERENCES sites(id),
@@ -837,7 +845,7 @@ def weekly_report_data(days: int = 7) -> list[dict]:
         for t in tenants:
             if not t["email"]:
                 continue
-            cur.execute(f"SELECT id, domain FROM sites WHERE tenant_id = {P}", (t["id"],))
+            cur.execute(f"SELECT id, public_id, domain FROM sites WHERE tenant_id = {P}", (t["id"],))
             sites = [dict(r) for r in cur.fetchall()]
             site_stats, total = [], 0
             for s in sites:
@@ -849,7 +857,8 @@ def weekly_report_data(days: int = 7) -> list[dict]:
                 r = cur.fetchone()
                 pv, uv = r["pv"], r["uv"]
                 total += pv
-                site_stats.append({"domain": s["domain"], "pv": pv, "uv": uv})
+                site_stats.append({"id": s["id"], "public_id": s["public_id"],
+                                   "domain": s["domain"], "pv": pv, "uv": uv})
             if total > 0:
                 out.append({"tenant_id": t["id"], "email": t["email"], "sites": site_stats})
     return out
@@ -1175,9 +1184,66 @@ def delete_goal(goal_id: int, site_id: int) -> None:
         )
 
 
-def goal_stats(site_id: int, days: int = 7) -> list[dict]:
-    """Hvert mål m/ unike fullføringer + konverteringsrate (av unike besøkende)."""
-    start, end = _period_window(days)
+# --- Merknader på tidslinjen (eierens egne notater, aldri besøkendes data) ---------
+MAX_NOTE_LEN = 200
+
+
+def _note_row(r) -> dict:
+    return {
+        "id": int(r["id"]),
+        "site_id": int(r["site_id"]),
+        "day": str(r["day"])[:10],
+        "text": str(r["text"]),
+        "created_at": str(r["created_at"] or ""),
+    }
+
+
+def add_note(site_id: int, day: str, text: str) -> dict:
+    """Lagre én merknad for (site, UTC-dag). Teksten kuttes til MAX_NOTE_LEN tegn;
+    validering av dag/tekst gjøres av kalleren (route/CLI)."""
+    with _cursor() as cur:
+        if _USE_PG:
+            cur.execute(
+                f"INSERT INTO site_notes (site_id, day, text) VALUES ({P}, {P}, {P}) "
+                "RETURNING id, site_id, day, text, created_at",
+                (site_id, day, text[:MAX_NOTE_LEN]),
+            )
+            return _note_row(cur.fetchone())
+        cur.execute(
+            "INSERT INTO site_notes (site_id, day, text) VALUES (?, ?, ?)",
+            (site_id, day, text[:MAX_NOTE_LEN]),
+        )
+        nid = cur.lastrowid
+        cur.execute(
+            "SELECT id, site_id, day, text, created_at FROM site_notes WHERE id = ?", (nid,)
+        )
+        return _note_row(cur.fetchone())
+
+
+def notes_in_range(site_id: int, start_day: str, end_day: str) -> list[dict]:
+    """Merknader for [start_day, end_day] (begge inklusive, 'YYYY-MM-DD'), eldst først."""
+    with _cursor() as cur:
+        cur.execute(
+            f"SELECT id, site_id, day, text, created_at FROM site_notes "
+            f"WHERE site_id = {P} AND day >= {P} AND day <= {P} ORDER BY day, id",
+            (site_id, start_day[:10], end_day[:10]),
+        )
+        return [_note_row(r) for r in cur.fetchall()]
+
+
+def delete_note(note_id: int, site_id: int) -> bool:
+    """Slett én merknad som hører til denne siten. False hvis den ikke fantes."""
+    with _cursor() as cur:
+        cur.execute(
+            f"DELETE FROM site_notes WHERE id = {P} AND site_id = {P}", (note_id, site_id)
+        )
+        return cur.rowcount > 0
+
+
+def goal_stats(site_id: int, days: int = 7, offset: int = 0) -> list[dict]:
+    """Hvert mål m/ unike fullføringer + konverteringsrate (av unike besøkende).
+    offset=1 gir forrige like lange vindu (for periodesammenligning)."""
+    start, end = _period_window(days, offset)
     if _long(start):
         from app import history
         with _cursor() as cur:
@@ -1212,6 +1278,100 @@ def goal_stats(site_id: int, days: int = 7) -> list[dict]:
             )
             comp = cur.fetchone()["n"] or 0
             out.append({**g, "completions": comp, "rate": round(comp / total * 100, 1) if total else 0.0})
+    return out
+
+
+# Første-touch-dimensjoner for mål-konvertering. `source` bruker samme uttrykk som
+# omsetning per kilde (utm_source før referrer); `landing` er første side i døgnet.
+_GOAL_CONV_DIMS = {
+    "source": "COALESCE(utm_source, referrer_src, 'direkte')",
+    "device": "COALESCE(device, 'ukjent')",
+    "landing": "path",
+}
+
+
+def goal_conversion(site_id: int, days: int = 7, dim: str = "source", limit: int = 10) -> list[dict]:
+    """Mål-konvertering splittet på første-touch-dimensjon (source/device/landing).
+
+    For hvert mål: total fullføringer (samme som goal_stats), og per dimensjonsverdi
+    `{k, visitors, completions, rate}`. `visitors` er antallet unike besøkende (summert
+    per dag) i den gruppen; `rate` = fullføringer / besøkende i samme gruppe.
+    Attribusjon: besøkendes første sidevisning i vinduet (samme UTC-døgn — hashen
+    roterer ved midnatt, så ingen identitet brukes på tvers av dager).
+
+    Krever rå events; vinduer lengre enn RAW_DAYS kuttes til siste RAW_DAYS dager.
+    Fullføringer uten en sidevisning i vinduet telles i `unattributed`, aldri som en
+    oppdiktet kilde."""
+    if dim not in _GOAL_CONV_DIMS:
+        raise ValueError(f"ukjent dimensjon: {dim}")
+    days = min(int(days), RAW_DAYS)
+    start, end = _period_window(days)
+    expr = _GOAL_CONV_DIMS[dim]
+    base_w = f"site_id = {P} AND ts >= {P} AND ts < {P}"
+    pv_w = f"{base_w} AND name = 'pageview'"
+    firsts = (
+        f"WITH firsts AS (SELECT visitor_hash, {expr} AS k, "
+        f"ROW_NUMBER() OVER (PARTITION BY visitor_hash ORDER BY ts, id) AS rn "
+        f"FROM events WHERE {pv_w})"
+    )
+    with _cursor() as cur:
+        cur.execute(
+            f"{firsts} SELECT k, COUNT(*) AS v FROM firsts WHERE rn = 1 GROUP BY k",
+            (site_id, start, end),
+        )
+        base: dict[str, int] = {}
+        for r in cur.fetchall():
+            k = r["k"]
+            if dim == "source" and k in _PSP_SOURCES:
+                k = "direkte"
+            base[k] = base.get(k, 0) + int(r["v"] or 0)
+        cur.execute(
+            f"SELECT id, name, match_type, match_value FROM goals WHERE site_id = {P} ORDER BY id",
+            (site_id,),
+        )
+        goals = [dict(r) for r in cur.fetchall()]
+        out = []
+        for g in goals:
+            if g["match_type"] == "event":
+                cond, mv = f"name = {P}", g["match_value"]
+            else:
+                cond, mv = f"name = 'pageview' AND path = {P}", g["match_value"]
+            cur.execute(
+                f"{firsts}, done AS (SELECT DISTINCT visitor_hash FROM events "
+                f"WHERE {base_w} AND {cond}) "
+                "SELECT f.k AS k, COUNT(*) AS n FROM firsts f "
+                "JOIN done d ON d.visitor_hash = f.visitor_hash "
+                "WHERE f.rn = 1 GROUP BY f.k",
+                (site_id, start, end, site_id, start, end, mv),
+            )
+            comp: dict[str, int] = {}
+            for r in cur.fetchall():
+                k = r["k"]
+                if dim == "source" and k in _PSP_SOURCES:
+                    k = "direkte"
+                comp[k] = comp.get(k, 0) + int(r["n"] or 0)
+            cur.execute(
+                f"SELECT COUNT(DISTINCT visitor_hash) AS n FROM events WHERE {base_w} AND {cond}",
+                (site_id, start, end, mv),
+            )
+            total = int(cur.fetchone()["n"] or 0)
+            rows = []
+            for k in set(base) | set(comp):
+                c = comp.get(k, 0)
+                v = base.get(k, 0)
+                rows.append({
+                    "k": k,
+                    "visitors": v,
+                    "completions": c,
+                    "rate": round(c / v * 100, 1) if v else None,
+                })
+            rows.sort(key=lambda r: (-r["completions"], -r["visitors"], str(r["k"])))
+            out.append({
+                **g,
+                "total": total,
+                "unattributed": max(0, total - sum(comp.values())),
+                "rows": rows[: int(limit)],
+            })
     return out
 
 
@@ -2055,7 +2215,8 @@ def export_breakdown(site_id: int, days: int, what: str) -> list[dict]:
 
 def _raw_series(site_id: int, days: int, unit: str, start: str, end: str) -> list[dict]:
     b = _bucket_expr(unit)
-    where = f"site_id = {P} AND ts >= {P} AND ts < {P}"
+    where = (f"site_id = {P} AND ts >= {P} AND ts < {P} "
+             "AND name = 'pageview'")
     with _cursor() as cur:
         cur.execute(
             f"SELECT {b} AS bucket, COUNT(*) AS pv, COUNT(DISTINCT visitor_hash) AS vis "
@@ -2677,10 +2838,11 @@ def search_kpis(site_id: int, days: int = 7, offset: int = 0) -> dict:
     return out
 
 
-def search_top(site_id: int, days: int, dim: str, limit: int = 10) -> list[dict]:
-    """Topp søkeord ('query') eller sider ('page') fra Google over lag-justert vindu."""
+def search_top(site_id: int, days: int, dim: str, limit: int = 10, offset: int = 0) -> list[dict]:
+    """Topp søkeord ('query') eller sider ('page') fra Google over lag-justert vindu.
+    offset=1 gir forrige like lange vindu (for endringssammenligning)."""
     ensure_search_schema()
-    start, end = _search_days(days)
+    start, end = _search_days(days, offset)
     with _cursor() as cur:
         cur.execute(
             f"""SELECT key AS k, SUM(clicks) AS c, SUM(impressions) AS i,
@@ -2842,6 +3004,7 @@ SITE_TABLES = (
     "event_items",
     "events",
     "goals",
+    "site_notes",
     "funnels",
     "daily_rollups",
     "daily_breakdowns",
