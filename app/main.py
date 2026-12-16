@@ -2919,9 +2919,8 @@ async def note_delete(request):
         nid = int(f.get("note_id") or 0)
     except (TypeError, ValueError):
         nid = 0
-    if nid and store.delete_note(nid, site["id"]):
-        return _note_redirect(pid, period, "slettet")
-    return _note_redirect(pid, period, "slettet")
+    deleted = bool(nid and store.delete_note(nid, site["id"]))
+    return _note_redirect(pid, period, "slettet" if deleted else "mangler")
 
 
 async def dpa_accept(request):
@@ -5547,6 +5546,7 @@ def _notes_card(site_id: int, public_id: str, days: int, period_key: str, flash:
     flash_html = {
         "ok": _note("ok", "Merknaden er lagt til."),
         "slettet": _note("ok", "Merknaden er slettet."),
+        "mangler": _note("err", "Fant ikke merknaden."),
         "empty": _note("err", "Skriv en merknad."),
         "date": _note("err", "Ugyldig dato (bruk ÅÅÅÅ-MM-DD)."),
         "lang": _note("err", f"Merknaden kan være maks {store.MAX_NOTE_LEN} tegn."),

@@ -179,6 +179,15 @@ class NoteRoutesTest(unittest.TestCase):
         self.assertEqual(r.status_code, 302)
         self.assertIn("note=slettet", r.headers["location"])
         self.assertEqual(store.notes_in_range(self.sid, "2000-01-01", "2100-01-01"), [])
+        # Deleting the same (now missing) note again reports it honestly.
+        r = owner.post("/app/notes/delete", data={
+            "site": self.pid, "period": "7", "note_id": note["id"],
+        }, follow_redirects=False)
+        self.assertIn("note=mangler", r.headers["location"])
+        self.assertIn(
+            "Fant ikke merknaden.",
+            owner.get(r.headers["location"]).text,
+        )
 
     def test_report_includes_notes_in_period(self):
         store.add_note(self.sid, today(), "Lansering av ny forside")
