@@ -128,7 +128,7 @@ class NoteRoutesTest(unittest.TestCase):
         self.assertIn("Nyhetsbrev sendt til 4 000", html)
         self.assertIn("Merknaden er lagt til.", html)
         # Also in the Sammendrag card (same period).
-        self.assertIn("Merknader i perioden:", html)
+        self.assertIn("Merknader i perioden", html)
 
     def test_note_is_escaped_in_html(self):
         store.add_note(self.sid, today(), '<img src=x onerror="alert(1)">')

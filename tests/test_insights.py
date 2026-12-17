@@ -452,6 +452,72 @@ class WordingTest(Base):
         self.assertIn(f"minst {insights.MOVER_MIN_ABS} besøkende", html)
         self.assertIn("vi følger ingen på tvers av dager", html)
 
+    def test_render_inner_shows_micrographs_and_notes(self):
+        for i in range(4):
+            ev(self.sid, ts(1), path="/ny", vh=f"n{i}", referrer_src="google.com", device="mobil")
+        ev(self.sid, ts(1, 11), name="signup", path="/takk", vh="n0")
+        purchase(self.sid, ts(1, 12), "n1", 25000, items=[("Vinterpakke", 1, 25000)])
+        ev(self.sid, ts(8), path="/", vh="o1", referrer_src="google.com")
+        store.create_goal(self.sid, "Påmelding", "event", "signup")
+        store.add_note(self.sid, day(1), "Nyhetsbrev sendt")
+        facts = insights.summary(self.sid, 7)
+        html = summary.render_inner(facts)
+        for cls in (
+            'class="mg"', 'class="mg-tile mg-span2"', 'class="mg-strip"',
+            'class="mg-b peak"', 'class="mg-nd"', 'class="mg-track"',
+            'class="mg-goal"', 'class="mg-facts"', 'class="mg-mv-row"', 'class="mg-movers"',
+        ):
+            self.assertIn(cls, html)
+        self.assertIn("Travleste dag", html)
+        self.assertIn("Mest besøkte side", html)
+        self.assertIn("Største kilde", html)
+        self.assertIn("<div class=\"mg-k\">Mål</div>", html)
+        self.assertIn("E-handel", html)
+        self.assertIn("Merknader i perioden", html)
+        self.assertIn("Merknad samme dag: «Nyhetsbrev sendt»", html)
+        self.assertIn("Hver søyle = én dag · prikk = merknad", html)
+        self.assertIn("Vinterpakke", html)
+        self.assertIn("▲ +", html)  # arrow and sign, never colour alone
+        self.assertIn("minst 3 besøkende", html)
+        self.assertIn("vi følger ingen på tvers av dager", html)
+        self.assertIn("siste 7 dager · mot forrige periode", html)
+
+    def test_render_inner_empty_changes_line(self):
+        # 2 visitors now vs 1 previous: below the 3-visitor mover threshold.
+        ev(self.sid, ts(1), path="/", vh="a")
+        ev(self.sid, ts(1, 11), path="/", vh="b")
+        ev(self.sid, ts(8), path="/", vh="c")
+        html = summary.render_inner(insights.summary(self.sid, 7))
+        self.assertNotIn('class="mg-mv-row"', html)
+        self.assertIn("Ingen sider, kilder, kampanjer eller enheter endret seg over terskelen", html)
+        self.assertIn("minst 3 besøkende", html)
+
+    def test_render_inner_escapes_note_goal_and_path(self):
+        ev(self.sid, ts(1), path="/<script>x</script>", vh="a")
+        store.create_goal(self.sid, "<img src=x onerror=1>", "event", "signup")
+        store.add_note(self.sid, day(1), "<b>x</b>")
+        html = summary.render_inner(insights.summary(self.sid, 7))
+        self.assertNotIn("<script>", html)
+        self.assertNotIn("<img", html)
+        self.assertNotIn("<b>x</b>", html)
+        self.assertIn("&lt;script&gt;", html)
+        self.assertIn("&lt;img src=x onerror=1&gt;", html)
+        self.assertIn("&lt;b&gt;x&lt;/b&gt;", html)
+
+    def test_render_inner_single_day_has_no_best_day_tile(self):
+        ev(self.sid, ts(0, 5), path="/", vh="a")
+        html = summary.render_inner(insights.summary(self.sid, 1))
+        self.assertNotIn("Travleste dag", html)
+        self.assertNotIn('class="mg-strip"', html)
+        self.assertIn("Mest besøkte side", html)
+        self.assertIn("i dag · mot forrige periode", html)
+
+    def test_render_inner_empty_site_keeps_text_summary(self):
+        html = summary.render_inner(insights.summary(self.sid, 7))
+        self.assertIn("Ingen besøk målt i siste 7 dager.", html)
+        self.assertNotIn("mg-grid", html)
+        self.assertIn("minst 3 besøkende", html)
+
     def test_email_text_contains_summary_and_changes(self):
         for i in range(8):
             ev(self.sid, ts(1), path="/ny", vh=f"n{i}")

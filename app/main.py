@@ -4395,6 +4395,95 @@ pre{background:var(--bg);padding:.8rem;border-radius:8px;overflow:auto;font-size
 .fl{margin-right:.4rem}
 """
 
+# Sammendrag-kortet (micro-graphs): scoped to .mg inside the dashboard/report card.
+_SUMMARY_CSS = """
+/* ---- proposal: summary with micro-graphs (scoped to .mg) ---- */
+.mg{container-type:inline-size}
+.mg-head{display:flex;align-items:baseline;justify-content:space-between;gap:.4rem 1rem;flex-wrap:wrap;margin-bottom:.5rem}
+.mg-head h3{margin:0}
+.mg-period{color:var(--muted);font-size:.78rem}
+.mg-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.6rem}
+.mg-tile{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:.6rem .75rem;min-width:0}
+.mg-span2{grid-column:span 2}
+.mg-k{font-size:.75rem;font-weight:600;color:var(--muted);margin:0 0 .2rem}
+.mg-title{font-size:1.12rem;font-weight:650;letter-spacing:-.01em;line-height:1.25;overflow-wrap:anywhere}
+.mg-stat{font-size:.84rem;color:var(--muted);margin-top:.05rem}
+.mg-stat b{color:var(--ink);font-weight:600}
+.mg-sub{font-size:.8rem;color:var(--muted);margin-top:.35rem}
+.mg-sub b{color:var(--ink);font-weight:600}
+.mg-muted{color:var(--muted);font-weight:400}
+.mg-empty{font-size:.86rem;color:var(--muted)}
+.mg-empty-line{font-size:.9rem;color:var(--muted);margin:.1rem 0 .2rem}
+.mg-besttop{display:flex;align-items:baseline;justify-content:space-between;gap:.15rem 1rem;flex-wrap:wrap}
+.mg-date{font-size:1.08rem;font-weight:650;letter-spacing:-.01em}
+.mg-nums{font-size:.85rem;color:var(--muted)}
+.mg-nums b{font-size:1.08rem;font-weight:650;color:var(--ink);letter-spacing:-.01em}
+.mg-strip{display:block;width:100%;height:auto;margin-top:.4rem;overflow:visible}
+.mg-striphint{font-size:.72rem;color:var(--muted);margin-top:.15rem}
+.mg-b{fill:color-mix(in srgb,var(--accent) 28%,var(--card))}
+.mg-b.peak{fill:var(--accent)}
+.mg-nd{fill:var(--info)}
+.mg-samenote{display:flex;gap:.45rem;align-items:baseline;margin-top:.4rem;font-size:.82rem;
+color:var(--info);background:var(--info-bg);border-radius:8px;padding:.3rem .55rem;line-height:1.4}
+.mg-ndot{flex:none;width:.42rem;height:.42rem;border-radius:50%;background:var(--info);transform:translateY(-.08rem)}
+.mg-share{display:flex;align-items:center;gap:.55rem;margin-top:.55rem}
+.mg-track{flex:1;min-width:3rem;height:6px;border-radius:99px;background:var(--bar);overflow:hidden}
+.mg-track>span{display:block;height:100%;border-radius:99px;background:var(--accent)}
+.mg-share-val{font-size:.78rem;color:var(--muted);white-space:nowrap}
+.mg-goal+.mg-goal{margin-top:.5rem;padding-top:.5rem;border-top:1px solid var(--line)}
+.mg-goal-head{display:flex;align-items:baseline;justify-content:space-between;gap:.5rem}
+.mg-goal-name{font-size:.93rem;font-weight:600;line-height:1.3}
+.mg-goal-meta{font-size:.82rem;color:var(--muted);margin:.03rem 0 .28rem}
+.mg-goal-meta b{color:var(--ink);font-weight:600}
+.mg-goal.mg-zero .mg-goal-meta b{color:var(--muted)}
+.mg-facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.5rem}
+.mg-fact span{display:block;font-size:.74rem;color:var(--muted);line-height:1.3}
+.mg-fact b{display:block;font-size:1.02rem;font-weight:650;letter-spacing:-.01em;line-height:1.28;margin-bottom:.15rem}
+.mg-srow+.mg-srow{margin-top:.6rem;padding-top:.55rem;border-top:1px solid var(--line)}
+.mg-srow-l{font-size:.86rem;font-weight:600;margin-bottom:.2rem}
+.mg-srow-f{display:flex;flex-wrap:wrap;gap:.25rem .9rem;font-size:.84rem;color:var(--muted)}
+.mg-srow-f b{color:var(--ink);font-weight:600}
+.mg-nrow{display:flex;gap:.55rem;align-items:baseline;font-size:.86rem;line-height:1.4;margin-top:.3rem}
+.mg-nrow+.mg-nrow{margin-top:.35rem;padding-top:.35rem;border-top:1px solid var(--line)}
+.mg-ndate{flex:none;font-size:.76rem;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}
+.chip{display:inline-flex;align-items:center;gap:.15em;font-size:.75rem;font-weight:600;line-height:1.35;
+padding:.06rem .4rem;border-radius:99px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.chip.up{color:var(--ok);background:var(--ok-bg)}
+.chip.down{color:var(--err);background:var(--err-bg)}
+.chip.flat{color:var(--muted);background:var(--card);border:1px solid var(--line)}
+.mg-fact .chip{margin-top:.05rem}
+.mg-changes{margin-top:.75rem;padding-top:.7rem;border-top:1px solid var(--line)}
+.mg-changes h3{margin-bottom:.45rem}
+.mg-movers{display:flex;flex-direction:column;gap:.34rem}
+.mg-mv-row{display:grid;grid-template-columns:4.6rem minmax(0,1fr) auto auto 4.6rem;
+gap:.35rem .65rem;align-items:center;font-size:.88rem}
+.mg-mv-dim{font-size:.77rem;font-weight:600;color:var(--muted)}
+.mg-mv-key{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.mg-mv-num{font-size:.82rem;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+.mg-mv-bar{display:block;width:4.6rem;height:7px;border-radius:99px;background:var(--bar);overflow:hidden}
+.mg-mv-bar i{display:block;height:100%;border-radius:99px}
+.mg-mv-bar i.pos{background:color-mix(in srgb,var(--ok) 72%,var(--card))}
+.mg-mv-bar i.neg{background:color-mix(in srgb,var(--err) 72%,var(--card))}
+@container (max-width:620px){
+  .mg-grid{grid-template-columns:1fr}
+  .mg-span2{grid-column:auto}
+  .mg-facts{grid-template-columns:repeat(3,minmax(0,1fr));gap:.35rem}
+  .mg-mv-row{grid-template-columns:1fr auto auto;gap:.15rem .5rem}
+  .mg-mv-dim{grid-column:1 / -1;margin-top:.2rem}
+  .mg-mv-row:first-child .mg-mv-dim{margin-top:0}
+  .mg-mv-key{grid-column:1}
+  .mg-mv-num{grid-row:2;justify-self:start;grid-column:2}
+  .mg-mv-bar{display:none}
+  .mg-mv-row .chip{grid-row:2;grid-column:3;justify-self:end}
+}
+@media print{.mg-tile{break-inside:avoid}.mg-b{fill:#bbb}.mg-b.peak{fill:#000}
+.mg-nd{fill:#000}.mg-samenote{background:none;color:#000;border:1px solid #999}
+.mg-ndot{background:#000}
+.mg-track,.mg-mv-bar{background:#eee}.mg-track>span{background:#555}
+.chip.up,.chip.down{color:#000;background:none;border:1px solid #999}}
+"""
+
+
 
 # Av/på for andelssøylene i tabellene — huskes i nettleseren (localStorage).
 # Mørk modus «Midnattsblekk» (design-runde 2, palett B): blekkets egen kulør
@@ -6551,7 +6640,7 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
 <title>Sporløs — {escape(site['domain'])}</title>
 <meta name=viewport content="width=device-width, initial-scale=1">
 {_BRAND_HEAD}
-<style>{_BRAND_CSS}{_CHROME_CSS}{_DASH_CSS}{_DANGER_CSS}</style>
+<style>{_BRAND_CSS}{_CHROME_CSS}{_DASH_CSS}{_DANGER_CSS}{_SUMMARY_CSS}</style>
 <div class=wrap>
 {_site_nav(request)}
 {verify_banner}
@@ -6772,7 +6861,7 @@ def report_page(request):
 <title>Sporløs — rapport — {escape(site['domain'])}</title>
 <meta name=viewport content="width=device-width, initial-scale=1">
 {_BRAND_HEAD}
-<style>{_BRAND_CSS}{_CHROME_CSS}{_DASH_CSS}
+<style>{_BRAND_CSS}{_CHROME_CSS}{_DASH_CSS}{_SUMMARY_CSS}
 .rp-head{{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;margin:1rem 0 .5rem;flex-wrap:wrap}}
 .rp-head h1{{font-size:1.8rem;letter-spacing:-.02em;margin:0}}
 .rp-meta{{color:var(--muted);font-size:.85rem;margin:.2rem 0 0}}

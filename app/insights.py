@@ -157,14 +157,13 @@ def changes(site_id: int, days: int, limit: int = 5) -> dict:
     return out
 
 
-def _best_day(site_id: int, days: int) -> dict | None:
-    series = store.timeseries(site_id, days, unit="day")
+def _best_day(series: list[dict]) -> dict | None:
     days_with_data = [b for b in series if b["pageviews"] or b["visitors"]]
     if not days_with_data:
         return None
-    best = max(days_with_data, key=lambda b: (b["visitors"], b["pageviews"], b["bucket"]))
+    best = max(days_with_data, key=lambda b: (b["visitors"], b["pageviews"], b["day"]))
     return {
-        "day": str(best["bucket"]),
+        "day": str(best["day"]),
         "visitors": int(best["visitors"] or 0),
         "pageviews": int(best["pageviews"] or 0),
     }
@@ -291,6 +290,16 @@ def summary(site_id: int, days: int = 7) -> dict:
     prev_vps = round((prev_k["pageviews"] or 0) / prev_sessions, 1) if prev_sessions else 0.0
 
     goals = _goal_facts(site_id, days)
+    # One daily series feeds both the best-day fact and the small day strip on
+    # the summary card (same query the best day already needed).
+    series = [
+        {
+            "day": str(b["bucket"])[:10],
+            "pageviews": int(b["pageviews"] or 0),
+            "visitors": int(b["visitors"] or 0),
+        }
+        for b in store.timeseries(site_id, days, unit="day")
+    ]
     notes = store.notes_in_range(site_id, start[:10], _last_day(end))
     facts = {
         "days": days,
@@ -311,7 +320,8 @@ def summary(site_id: int, days: int = 7) -> dict:
                 "diff": round(vps - prev_vps, 1),
             },
         },
-        "best_day": _best_day(site_id, days),
+        "best_day": _best_day(series),
+        "series": series,
         "top_page": _top_item(s.get("top_paths") or [], "path", total_pv),
         "top_source": _top_item(s.get("top_sources") or [], "src", total_pv),
         "changes": changes(site_id, days),
