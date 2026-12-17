@@ -174,21 +174,28 @@ def send_overage_alerts() -> tuple[int, int]:
 
 
 def send_weekly_reports(days: int = 7) -> int:
-    """Ukentlig sammendrag (pv + unike per site) til hver tenant med trafikk. Antall sendt."""
+    """Ukentlig sammendrag per nettsted (sammendraget + hva som endret seg + mål/
+    e-handel/søk), bygget fra de samme fakta som dashbordkortet. Antall sendt."""
+    from app import insights, summary
+
     sent = 0
     for t in store.weekly_report_data(days):
-        lines = [
-            f"- {s['domain']}: {s['pv']} sidevisninger, {s['uv']} unike besøkende (summert per dag)"
-            for s in t["sites"]
-            if s["pv"] > 0
-        ]
-        if not lines:
+        blocks = []
+        for s in t["sites"]:
+            if s["pv"] <= 0:
+                continue
+            facts = insights.summary(s["id"], days)
+            blocks.append(
+                summary.render_text(s["domain"], facts)
+                + f"\nSe tallene: {_base()}/app?site={s['public_id']}"
+            )
+        if not blocks:
             continue
         tid = str(t["tenant_id"])
         unsub = f"{_base()}/unsubscribe?tid={tid}&t={auth.sign_token('unsub', tid)}"
         body = (
-            "Hei,\n\nDin siste uke på Sporløs:\n\n"
-            + "\n".join(lines)
+            "Hei,\n\n"
+            + "\n\n".join(blocks)
             + f"\n\nSe full statistikk: {_base()}/app\n\n"
             f"Vil du ikke ha ukerapport? Meld av her:\n{unsub}\n\nSporløs"
         )

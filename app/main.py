@@ -45,7 +45,7 @@ from starlette.responses import (
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from app import api, assist, blogg, botcount, burst, dpa, icons, innlogg, mailer, notify, pricing, store, vipps
+from app import api, assist, blogg, botcount, burst, dpa, icons, innlogg, insights, mailer, notify, pricing, store, summary, vipps
 from app import export as data_export
 from app.auth import check_token, hash_password, verify_password
 from app.datacenter import datacenter_asn, datacenter_name
@@ -2876,6 +2876,53 @@ async def funnel_delete(request):
     return RedirectResponse(f"/app?site={pid}" if pid else "/app", status_code=302)
 
 
+def _note_redirect(pid: str, period: str, code: str) -> RedirectResponse:
+    """Tilbake til merknader-kortet på riktig site/period med en flash-kode."""
+    p = period if period in _DASH_PERIODS else "7"
+    return RedirectResponse(
+        f"/app?site={pid}&period={p}&note={code}#merknader", status_code=302
+    )
+
+
+async def note_create(request):
+    """Legg til en merknad (eierens egen tekst) for én dag på et av dine nettsteder."""
+    f = await request.form()
+    site, pid = _own_site(request, f)
+    if not site:
+        return RedirectResponse("/app", status_code=302)
+    period = f.get("period") or "7"
+    day = (f.get("day") or "").strip()
+    text = (f.get("text") or "").strip()
+    ok_day = bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", day))
+    if ok_day:
+        try:
+            date.fromisoformat(day)
+        except ValueError:
+            ok_day = False
+    if not ok_day:
+        return _note_redirect(pid, period, "date")
+    if not text:
+        return _note_redirect(pid, period, "empty")
+    if len(text) > store.MAX_NOTE_LEN:
+        return _note_redirect(pid, period, "lang")
+    store.add_note(site["id"], day, text)
+    return _note_redirect(pid, period, "ok")
+
+
+async def note_delete(request):
+    f = await request.form()
+    site, pid = _own_site(request, f)
+    if not site:
+        return RedirectResponse("/app", status_code=302)
+    period = f.get("period") or "7"
+    try:
+        nid = int(f.get("note_id") or 0)
+    except (TypeError, ValueError):
+        nid = 0
+    deleted = bool(nid and store.delete_note(nid, site["id"]))
+    return _note_redirect(pid, period, "slettet" if deleted else "mangler")
+
+
 async def dpa_accept(request):
     """Accept the current databehandleravtale for an existing account."""
     user = _user(request)
@@ -4510,7 +4557,7 @@ def _bots_html(site_id: int, days: int, label: str, *, always: bool = False) -> 
     )
 
 
-def _goals_html(goals, public_id, *, editable=True):
+def _goals_html(goals, public_id, *, editable=True, extra=""):
     """«Mål». Shared by the owner dashboard (editable: delete
     buttons and the add form) and the public demo page (read-only: no forms)."""
     goal_rows = "".join(
@@ -4545,6 +4592,7 @@ def _goals_html(goals, public_id, *, editable=True):
         "Andel er hvor stor del av de besøkende i perioden som nådde målet.</p>"
         f"<table class=gf><tr><th>Mål</th><th>Fullført</th><th>Andel</th>{'<th></th>' if editable else ''}</tr>"
         f"{goal_rows or '<tr><td>ingen mål enda</td>' + empty_cells + '</tr>'}</table>"
+        + extra
         + (form if editable else "")
     )
 
@@ -5407,6 +5455,199 @@ def _note(kind: str, html: str) -> str:
     )
 
 
+_GOAL_CONV_TABS = (("source", "Kilde"), ("device", "Enhet"), ("landing", "Landingsside"))
+_GOAL_CONV_DIM_LABELS = {"source": "kilde", "device": "enhet", "landing": "landingsside"}
+
+
+def _conv_key_label(dim: str, key: str) -> str:
+    if dim == "source":
+        return "Direkte" if key == "direkte" else key
+    if dim == "device":
+        return _DEVICE_NO.get(key, key)
+    return key
+
+
+def _goal_conv_html(site_id: int, public_id: str, days: int, *, period_key: str = "7",
+                    dim: str = "source", interactive: bool = True,
+                    base_path: str = "/app") -> str:
+    """Mål per første-touch-dimensjon (kilde/enhet/landingsside). Empty when no goals."""
+    if dim not in _GOAL_CONV_DIM_LABELS:
+        dim = "source"
+    goals = store.goal_conversion(site_id, days, dim=dim, limit=15)
+    if not goals:
+        return ""
+    visitors: dict[str, int] = {}
+    per: dict[int, dict[str, dict]] = {}
+    for g in goals:
+        for row in g["rows"]:
+            k = str(row["k"])
+            visitors[k] = max(visitors.get(k, 0), int(row["visitors"] or 0))
+            per.setdefault(int(g["id"]), {})[k] = row
+
+    def _total(k: str) -> int:
+        return sum(int((per[int(g["id"])].get(k) or {}).get("completions") or 0) for g in goals)
+
+    keys = sorted(visitors, key=lambda k: (-_total(k), -visitors[k], k))[:10]
+    label = _GOAL_CONV_DIM_LABELS[dim]
+    hint = (
+        "Andel av besøkende i hver gruppe som fullførte målet. Attribusjon til "
+        "besøkerens første sidevisning i samme døgn (hashen roterer ved midnatt)."
+    )
+    if days > store.RAW_DAYS:
+        hint += f" Leses fra rådata — dekker siste {store.RAW_DAYS} dager."
+    tabs = ""
+    if interactive:
+        links = " ".join(
+            f'<a href="{escape(base_path)}?site={escape(public_id)}&period={escape(period_key)}'
+            f'&conv={k}" class="{"on" if k == dim else ""}">{escape(lbl)}</a>'
+            for k, lbl in _GOAL_CONV_TABS
+        )
+        tabs = f"<div class=tabs style='margin:.5rem 0'>{links}</div>"
+    head = "".join(f"<th>{escape(g['name'])}</th>" for g in goals)
+    rows = ""
+    for k in keys:
+        cells = ""
+        for g in goals:
+            row = per[int(g["id"])].get(k)
+            if not row:
+                cells += '<td style="color:var(--muted)">–</td>'
+                continue
+            c = int(row.get("completions") or 0)
+            rate = row.get("rate")
+            if c:
+                r = (
+                    f" <small style='color:var(--muted)'>({_fmt_pct(rate, 1)})</small>"
+                    if rate is not None else ""
+                )
+                cells += f"<td><b>{_fmt_n(c)}</b>{r}</td>"
+            else:
+                cells += '<td style="color:var(--muted)">0</td>'
+        disp = _conv_key_label(dim, k)
+        rows += (
+            f'<tr><td title="{escape(disp)}">{escape(disp)}</td>'
+            f"<td>{_fmt_n(visitors[k])}</td>{cells}</tr>"
+        )
+    table = (
+        f"<table><tr><th>{escape(label.capitalize())}</th><th>Besøkende</th>{head}</tr>{rows}</table>"
+        if keys else '<p class=muted style="font-size:.88rem">Ingen besøk i perioden.</p>'
+    )
+    return (
+        tabs
+        + f"<div style='margin-top:.6rem'><b>Konvertering per {escape(label)}</b>"
+        + f"<p class=hint>{escape(hint)}</p>{table}</div>"
+    )
+
+
+def _notes_card(site_id: int, public_id: str, days: int, period_key: str, flash: str = "") -> str:
+    """«Merknader på tidslinjen»: the owner's own notes for days in the selected period."""
+    today = datetime.now(timezone.utc).date()
+    notes = store.notes_in_range(site_id, (today - timedelta(days=days - 1)).isoformat(),
+                                 today.isoformat())
+    flash_html = {
+        "ok": _note("ok", "Merknaden er lagt til."),
+        "slettet": _note("ok", "Merknaden er slettet."),
+        "mangler": _note("err", "Fant ikke merknaden."),
+        "empty": _note("err", "Skriv en merknad."),
+        "date": _note("err", "Ugyldig dato (bruk ÅÅÅÅ-MM-DD)."),
+        "lang": _note("err", f"Merknaden kan være maks {store.MAX_NOTE_LEN} tegn."),
+    }.get(flash, "")
+    if notes:
+        table = (
+            "<table>"
+            + "".join(
+                f'<tr><td style="width:6.2rem;white-space:nowrap">{_no_date(n["day"])}</td>'
+                f'<td style="white-space:normal;overflow-wrap:break-word">{escape(n["text"])}</td>'
+                '<td style="width:2rem"><form method=post action="/app/notes/delete" style="display:inline">'
+                f'<input type=hidden name=site value="{escape(public_id)}">'
+                f'<input type=hidden name=period value="{escape(period_key)}">'
+                f'<input type=hidden name=note_id value="{n["id"]}">'
+                '<button title="Slett merknad" style="background:none;border:0;color:var(--err);cursor:pointer">✕</button>'
+                "</form></td></tr>"
+                for n in notes
+            )
+            + "</table>"
+        )
+    else:
+        table = '<p class=muted style="font-size:.88rem">Ingen merknader i perioden.</p>'
+    form = (
+        '<form method=post action="/app/notes" style="display:flex;gap:.4rem;flex-wrap:wrap;margin:.5rem 0 0;font-size:.9rem">'
+        f'<input type=hidden name=site value="{escape(public_id)}">'
+        f'<input type=hidden name=period value="{escape(period_key)}">'
+        f'<input type=date name=day value="{today.isoformat()}" required '
+        'style="padding:.4rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)">'
+        f'<input name=text placeholder="Hva skjedde? (f.eks. nyhetsbrev sendt)" required maxlength={store.MAX_NOTE_LEN} '
+        'style="flex:1;min-width:10rem;padding:.4rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)">'
+        '<button class=btn style="padding:.4rem .8rem;font-size:.88rem">Legg til</button></form>'
+    )
+    return (
+        '<div class="card block" id=merknader>'
+        "<h3>Merknader på tidslinjen</h3>"
+        '<p class=hint>Egne notater for en dag — kampanje, lansering, driftsbrudd. '
+        "Vises i sammendraget og rapporten; bare du ser dem.</p>"
+        f"{flash_html}{table}{form}</div>"
+    )
+
+
+def _report_search_html(site_id: int, days: int) -> str:
+    has_search = store.has_search(site_id)
+    ai = store.ai_referrals(site_id, days)
+    aip = store.ai_referrals(site_id, days, offset=1)
+    if not has_search and not ai["visitors"] and not aip["visitors"]:
+        return ""
+    if has_search:
+        sk = store.search_kpis(site_id, days)
+        skp = store.search_kpis(site_id, days, offset=1)
+        g, gp = sk["google"], skp["google"]
+        stat = (
+            '<div class=bstat>'
+            f'<div><b>{_fmt_n(g["clicks"])}</b><small>klikk fra Google {_delta(g["clicks"], gp["clicks"])}</small></div>'
+            f'<div><b>{_fmt_n(g["impressions"])}</b><small>visninger i søk</small></div>'
+            f'<div><b>{_fmt_dec(g["position"], 1) if g["position"] is not None else "–"}</b><small>snittposisjon</small></div>'
+            f'<div><b>{_fmt_n(ai["visitors"])}</b><small>besøk fra KI-assistenter {_delta(ai["visitors"], aip["visitors"])}</small></div>'
+            "</div>"
+        )
+        qrows = "".join(
+            f'<tr><td>{escape(q["k"])}</td><td>{_fmt_n(q["clicks"])}</td>'
+            f'<td>{_fmt_n(q["impressions"])}</td>'
+            f'<td>{_fmt_dec(q["position"], 1) if q["position"] is not None else ""}</td></tr>'
+            for q in store.search_top(site_id, days, "query")
+        )
+        prows = "".join(
+            f'<tr><td>{escape(p["k"])}</td><td>{_fmt_n(p["clicks"])}</td>'
+            f'<td>{_fmt_n(p["impressions"])}</td></tr>'
+            for p in store.search_top(site_id, days, "page")
+        )
+        tables = (
+            '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem">'
+            "<div><table><tr><th>Søkeord</th><th>Klikk</th><th>Visn.</th><th>Pos.</th></tr>"
+            f"{qrows or '<tr><td>ingen søkeord i perioden</td></tr>'}</table></div>"
+            "<div><table><tr><th>Side i søk</th><th>Klikk</th><th>Visn.</th></tr>"
+            f"{prows or '<tr><td>ingen sider i perioden</td></tr>'}</table></div></div>"
+        )
+        ai_src = store.ai_referral_sources(site_id, days)
+        ai_line = ""
+        if ai_src:
+            ai_line = (
+                "<p style='font-size:.9rem'>KI-assistenter: "
+                + " · ".join(
+                    f"{escape(_AI_NAMES.get(a['k'].removeprefix('www.'), a['k']))} "
+                    f"<b>{_fmt_n(a['u'])}</b>"
+                    for a in ai_src
+                )
+                + ".</p>"
+            )
+        note = (
+            '<p class=hint>Google-søk fra Search Console (1–2 døgns forsinkelse, '
+            "perioden slutter i forgårs). KI-besøk måles live av Sporløs.</p>"
+        )
+        return "<h3>Søk og KI</h3>" + stat + tables + ai_line + note
+    return (
+        "<h3>Søk og KI</h3>"
+        f"<p style='font-size:.9rem'>Besøk fra KI-assistenter: <b>{_fmt_n(ai['visitors'])}</b> "
+        f"{_delta(ai['visitors'], aip['visitors'])}</p>"
+    )
+
+
 _KONTO_FLASH = {
     "ikke-eier": ("err", "Bare den som opprettet kontoen kan slette den."),
     "feil": ("err", "Skriv firmanavnet eller e-posten din nøyaktig slik den står, for å bekrefte."),
@@ -6094,6 +6335,24 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
 
     goals_html = _goals_html(goals, public_id)
     funnels_html = _funnels_html(funnels, public_id)
+    conv_dim = request.query_params.get("conv") or "source"
+    if conv_dim not in _GOAL_CONV_DIM_LABELS:
+        conv_dim = "source"
+    if goals:
+        goals_html = _goals_html(
+            goals, public_id,
+            extra=_goal_conv_html(site["id"], public_id, days, period_key=period, dim=conv_dim),
+        )
+    sum_html = ""
+    if s["pageviews"] or s["visitors"]:
+        facts = insights.summary(site["id"], days)
+        sum_html = (
+            '<div class="card block" id=sammendrag>'
+            + summary.render_inner(facts) + "</div>"
+        )
+    notes_card = _notes_card(
+        site["id"], public_id, days, period, request.query_params.get("note") or ""
+    )
     nav_rows = "".join(
         f'<tr><td title="{escape(tr["from"])} → {escape(tr["to"])}">'
         f'{escape(tr["from"])} → {escape(tr["to"])}</td><td>{_fmt_n(tr["n"])}</td></tr>'
@@ -6299,13 +6558,16 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
 <div class=head><h1>{escape(site['domain'])}</h1><div class=tabs>{tabs}</div></div>
 {kpiband}
 {_LONG_HINT if period in _LONG_PERIODS else ""}
+{sum_html}
 {onboard_card}
+{notes_card}
 <p class=muted style="font-size:.8rem;margin:.3rem 0 .9rem">Last ned CSV (regneark{", siste 90 dager" if export_period != period else ""}):
   <a href="/app/export?site={escape(public_id)}&period={export_period}&what=tidsserie">tidsserie</a> ·
   <a href="/app/export?site={escape(public_id)}&period={export_period}&what=sider">sider</a> ·
   <a href="/app/export?site={escape(public_id)}&period={export_period}&what=kilder">kilder</a> ·
   <a href="/app/export?site={escape(public_id)}&period={export_period}&what=land">land</a>
   · <a href="/app/export/alt?site={escape(public_id)}" title="Alt vi har lagret om nettstedet, som ZIP">Last ned alle data (ZIP)</a>
+  · <a href="/app/rapport?site={escape(public_id)}&period={escape(period)}" title="Utskriftsvennlig rapport (PDF via nettleseren)">Rapport</a>
   · <a href="#" id=barstoggle>Vis/skjul søyler</a></p>
 <div class=grid>
   <div class=card><h3>Topp sider</h3>{table(s['top_paths'], 'path')}</div>
@@ -6419,6 +6681,144 @@ Bing: Bing Webmaster Tools. KI-besøk: unike besøkende henvist fra KI-assistent
     )
 
 
+def report_page(request):
+    """Utskriftsvennlig rapport for ett nettsted i en valgt periode (PDF via nettleseren).
+    Samler sammendraget, endringer, KPI-er, graf, topplister, mål, e-handel, søk,
+    merknader og de forseglede tallene — ment å sendes til styret/kunden fra byrå."""
+    user = _user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=302)
+    public_id = request.query_params.get("site")
+    site = store.resolve_site(public_id) if public_id else None
+    if not site or site["tenant_id"] != user["tid"]:
+        return RedirectResponse("/app", status_code=302)
+    period = request.query_params.get("period", "30")
+    if period not in _DASH_PERIODS or period == "1":
+        period = "30"
+    label, days = _DASH_PERIODS[period]
+
+    facts = insights.summary(site["id"], days)
+    s = store.stats(site["id"], days)
+    s["countries"] = [
+        {**c, "ikon": icons.flag(c["k"]), "k": country_no(c["k"])} for c in s["countries"]
+    ]
+    s["devices"] = _devices_no(s["devices"])
+    series = store.timeseries(site["id"], days)
+    chart = _area_chart(series, days=days) if s["pageviews"] else ""
+    k = facts["kpis"]
+    kpis_html = (
+        '<div class=rp-kpis>'
+        f'<div class=rp-kpi><div class=n>{_fmt_n(k["visitors"]["now"])}</div>'
+        f'<div class=l>{escape(_visitors_label(days))}</div>'
+        f'{_delta(k["visitors"]["now"], k["visitors"]["prev"])}</div>'
+        f'<div class=rp-kpi><div class=n>{_fmt_n(k["pageviews"]["now"])}</div>'
+        f'<div class=l>sidevisninger</div>{_delta(k["pageviews"]["now"], k["pageviews"]["prev"])}</div>'
+        f'<div class=rp-kpi><div class=n>{_fmt_n(k["sessions"]["now"])}</div>'
+        f'<div class=l>besøk</div>{_delta(k["sessions"]["now"], k["sessions"]["prev"])}</div>'
+        f'<div class=rp-kpi><div class=n>{_fmt_pct(k["bounce_rate"]["now"], 0)}</div>'
+        f'<div class=l>fluktfrekvens</div>{_delta(k["bounce_rate"]["now"], k["bounce_rate"]["prev"], invert=True)}</div>'
+        f'<div class=rp-kpi><div class=n>{_fmt_dec(k["views_per_session"]["now"], 1)}</div>'
+        '<div class=l>sider per besøk</div></div>'
+        "</div>"
+    )
+
+    goals = store.goal_stats(site["id"], days)
+    goals_html = ""
+    if goals:
+        extra = _goal_conv_html(site["id"], public_id, days, dim="source", interactive=False)
+        goals_html = (
+            '<div class="card block">'
+            + _goals_html(goals, public_id, editable=False, extra=extra) + "</div>"
+        )
+    funnels = store.funnel_stats(site["id"], days) if days <= store.RAW_DAYS else []
+    funnels_html = ""
+    if funnels:
+        funnels_html = (
+            '<div class="card block">' + _funnels_html(funnels, public_id, editable=False) + "</div>"
+        )
+    ecom_html = _ecom_html(site["id"], days)
+    if ecom_html:
+        ecom_html = f'<div class="card block">{ecom_html}</div>'
+    search_html = _report_search_html(site["id"], days)
+    if search_html:
+        search_html = f'<div class="card block">{search_html}</div>'
+    today = datetime.now(timezone.utc).date()
+    notes = store.notes_in_range(
+        site["id"], (today - timedelta(days=days - 1)).isoformat(), today.isoformat()
+    )
+    notes_block = ""
+    if notes:
+        notes_block = (
+            '<div class="card block"><h3>Merknader</h3>' + summary.notes_html(notes) + "</div>"
+        )
+    rollups = store.recent_rollups(site["id"])
+    verify_block = f'<div class="card block">{_verify_table(rollups, public_id)}</div>' if rollups else ""
+
+    top_lists = (
+        '<div class=grid>'
+        f'<div class=card><h3>Topp sider</h3>{_stat_table(s["top_paths"], "path")}</div>'
+        f'<div class=card><h3>Topp kilder</h3>{_stat_table(s["top_sources"], "src")}</div>'
+        f'<div class=card><h3>Land</h3>{_stat_table(s["countries"], "k")}</div>'
+        f'<div class=card><h3>Enheter</h3>{_stat_table(s["devices"], "k")}</div>'
+        "</div>"
+    )
+    period_links = " ".join(
+        f'<a href="/app/rapport?site={escape(public_id)}&period={key}" '
+        f'class="{"on" if key == period else ""}">{escape(label_txt)}</a>'
+        for key, (label_txt, _d) in _DASH_PERIODS.items() if key != "1"
+    )
+    return HTMLResponse(
+        f"""<!doctype html><html lang=no><meta charset=utf-8>
+<title>Sporløs — rapport — {escape(site['domain'])}</title>
+<meta name=viewport content="width=device-width, initial-scale=1">
+{_BRAND_HEAD}
+<style>{_BRAND_CSS}{_CHROME_CSS}{_DASH_CSS}
+.rp-head{{display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;margin:1rem 0 .5rem;flex-wrap:wrap}}
+.rp-head h1{{font-size:1.8rem;letter-spacing:-.02em;margin:0}}
+.rp-meta{{color:var(--muted);font-size:.85rem;margin:.2rem 0 0}}
+.rp-kpis{{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:.7rem;margin:.7rem 0 1rem}}
+.rp-kpi{{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:.7rem .85rem}}
+.rp-kpi .n{{font-size:1.45rem;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.15}}
+.rp-kpi .l{{color:var(--muted);font-size:.78rem}}
+.d{{display:block;font-size:.75rem;font-weight:600;margin-top:.1rem}}
+.rp-actions{{display:flex;gap:.6rem;align-items:center;margin:.8rem 0;flex-wrap:wrap}}
+.rp-actions .tabs a{{padding:.3rem .7rem;border:1px solid var(--line);border-radius:99px;text-decoration:none;color:var(--muted);font-size:.8rem;background:var(--card)}}
+.rp-actions .tabs a.on{{background:var(--ink);color:var(--bg);border-color:var(--ink)}}
+@media print{{
+  :root{{--bg:#fff;--card:#fff;--ink:#000;--muted:#444;--line:#bbb;--bar:#eee}}
+  body{{background:#fff !important;color:#000 !important}}
+  .noprint{{display:none !important}}
+  .card,.rp-kpi{{border:1px solid #bbb;break-inside:avoid}}
+  a{{color:inherit;text-decoration:none}}
+  .chart{{height:150px}}
+}}</style>
+<div class=wrap style="max-width:780px;margin:0 auto;padding:0 1.2rem 3rem">
+{_site_nav(request)}
+<div class="rp-actions noprint">
+  <button class=btn onclick="window.print()" style="padding:.45rem .9rem">Skriv ut / lagre som PDF</button>
+  <a href="/app?site={escape(public_id)}&period={escape(period)}" class=fine style="text-decoration:underline">Tilbake til dashbordet</a>
+  <span class=tabs>{period_links}</span>
+</div>
+<div class=rp-head>
+  <div><h1>{escape(site['domain'])}</h1>
+  <p class=rp-meta>Rapport · {escape(label)} ({escape(facts['start'])} – {escape(facts['end'])}) · laget {_no_date(today.isoformat())}</p></div>
+</div>
+<div class=card>{summary.render_inner(facts)}</div>
+{kpis_html}
+{f'<div class=card>{chart}</div>' if chart else ''}
+{top_lists}
+{goals_html}
+{funnels_html}
+{ecom_html}
+{search_html}
+{notes_block}
+{verify_block}
+<p class=footnote>Cookieløs · ingen IP lagret · samtykkefri · Rapport fra Sporløs (sporlos.no)</p>
+</div>
+{_CHART_JS}"""
+    )
+
+
 routes = [
     Route("/healthz", healthz),
     Route("/healthz/db", healthz_db),
@@ -6518,6 +6918,9 @@ routes = [
     Route("/app/goals/delete", goal_delete, methods=["POST"]),
     Route("/app/funnels", funnel_create, methods=["POST"]),
     Route("/app/funnels/delete", funnel_delete, methods=["POST"]),
+    Route("/app/notes", note_create, methods=["POST"]),
+    Route("/app/notes/delete", note_delete, methods=["POST"]),
+    Route("/app/rapport", report_page),
 ]
 
 # IndexNow-nøkkelfila (/<nøkkel>.txt) — kun når INDEXNOW_KEY er satt.

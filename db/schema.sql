@@ -128,6 +128,18 @@ CREATE TABLE IF NOT EXISTS goals (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Merknader på tidslinjen: eierens egne notater per UTC-dag (kampanje, lansering,
+-- driftsbrudd). Brukertekst, aldri besøkendes data. Vises i dashbordet,
+-- sammendraget og den månedlige rapporten; slettes med nettstedet/kontoen.
+CREATE TABLE IF NOT EXISTS site_notes (
+    id         BIGSERIAL PRIMARY KEY,
+    site_id    BIGINT NOT NULL REFERENCES sites(id),
+    day        DATE NOT NULL,
+    text       TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS site_notes_site_day ON site_notes (site_id, day);
+
 -- API-nøkler: read-only programmatisk tilgang (AI-verktøy, integrasjoner, rapporter).
 -- Selve nøkkelen lagres ALDRI — kun sha256. prefix vises i UI for gjenkjenning.
 CREATE TABLE IF NOT EXISTS api_keys (

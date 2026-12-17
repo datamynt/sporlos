@@ -103,6 +103,7 @@ def seed_site(tid: int, domain: str) -> dict:
     store.insert_event(sid, {"name": "pageview", "path": "/", "visitor_hash": "v1"})
     store.create_goal(sid, "Kjøp", "event", "purchase")
     store.create_funnel(sid, "Trakt", [{"type": "path", "value": "/"}, {"type": "event", "value": "purchase"}])
+    store.add_note(sid, "2026-09-01", "Lansering")
     store.compute_rollup(sid, "2026-09-01")
     store.record_anchor([{"site_id": sid, "day": "2026-09-01", "root": "ab" * 32,
                           "proof": "[]", "txid": "cd" * 32, "anchored_at": "2026-09-02 00:00:00"}])
