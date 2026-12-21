@@ -48,6 +48,7 @@ from starlette.staticfiles import StaticFiles
 from app import api, assist, blogg, botcount, burst, dpa, icons, innlogg, insights, mailer, notify, pricing, store, summary, vipps
 from app import brand as brands
 from app import i18n
+from app import landing as trackless_landing
 from app import export as data_export
 from app.auth import check_token, hash_password, verify_password
 from app.datacenter import datacenter_asn, datacenter_name
@@ -414,8 +415,6 @@ async def tracker_source(request):
 
 _MND = ["", "januar", "februar", "mars", "april", "mai", "juni", "juli",
         "august", "september", "oktober", "november", "desember"]
-_MND_EN = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
-           "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
 # Under denne grensen (unike besøkende / 7 dager) er ukesvinduet mer anti-proof
@@ -444,10 +443,7 @@ def hero_stats(request):
     if series:
         d = str(series[0]["bucket"])[:10]
         try:
-            if brands.brand_for(request).lang == "en":
-                frist = f"{int(d[8:10])} {_MND_EN[int(d[5:7])]}"
-            else:
-                frist = f"{int(d[8:10])}. {_MND[int(d[5:7])]}"
+            frist = f"{int(d[8:10])}. {_MND[int(d[5:7])]}"
         except (ValueError, IndexError):
             frist = d
     payload = {
@@ -1127,7 +1123,12 @@ transition:background .15s,transform .15s,box-shadow .15s}
 
 # Sporløs måler sporlos.no med Sporløs — definert ÉN gang, brukt i alle templates.
 def _self_snippet(brand) -> str:
-    """The measurement snippet the product's own front shows, pointed at the brand's domain."""
+    """The product measuring its own front, one site id per brand so the numbers never mix.
+    Trackless has none until TRACKLESS_SITE_ID is set, and no assistant: it only speaks Norwegian."""
+    if brand is not brands.SPORLOS:
+        pid = os.environ.get("TRACKLESS_SITE_ID", "").strip()
+        return (f'<script defer data-site="{escape(pid)}" data-api="https://{brand.domain}/api/event" '
+                f'src="https://{brand.domain}/sporlos.js"></script>') if pid else ""
     s = (f'<script defer data-site="6LIACtOSP-S7" data-api="https://{brand.domain}/api/event" '
          f'src="https://{brand.domain}/sporlos.js"></script>')
     # Assistenten rir på samme injeksjonspunkt — vises kun når LLM-nøkkel er satt.
@@ -1234,7 +1235,15 @@ _MENU_ICON = (
 
 
 def _nav_public_links(lang: str) -> tuple[tuple[str, str], ...]:
-    """Public links in the logged-out header. The last, primary action is rendered as a button."""
+    """Public links in the logged-out header. The last, primary action is rendered as a button.
+    The English header links only to what exists in English (plus the login)."""
+    if lang == "en":
+        return (
+            ("/#product", i18n.t(lang, "nav.product")),
+            ("/#privacy", i18n.t(lang, "nav.privacy")),
+            ("/#pricing", i18n.t(lang, "nav.pricing")),
+            ("/login", i18n.t(lang, "nav.login")),
+        )
     return (
         ("/demo", i18n.t(lang, "nav.demo")),
         ("/#priser", i18n.t(lang, "nav.pricing")),
@@ -1280,9 +1289,12 @@ def _site_nav(request=None) -> str:
             + "".join(_nav_link(h, label, path) for h, label in _nav_public_links(lang))
             + f'</div><a class="btn btn-accent" href="/signup">{i18n.t(lang, "nav.try_free")}</a>'
         )
+    # Trackless uses a wider frame. It is set here, in the one component every page shares, so
+    # the logo and links stay put when you move from the landing page to e.g. the login page.
+    frame = "<style>.wrap{max-width:1160px}</style>" if brand is brands.TRACKLESS else ""
     return (
-        f"<nav class=site aria-label={i18n.t(lang, 'nav.aria')}>" + _wordmark(brand)
-        + f'<input type=checkbox id=navtoggle class=navtoggle aria-label={i18n.t(lang, "nav.menu")}>'
+        frame + f"""<nav class=site aria-label="{i18n.t(lang, 'nav.aria')}">""" + _wordmark(brand)
+        + f'<input type=checkbox id=navtoggle class=navtoggle aria-label="{i18n.t(lang, "nav.menu")}">'
         + f"<div class=navr>{right}</div>"
         + f'<label class=navbtn for=navtoggle aria-hidden=true>{_MENU_ICON}</label></nav>'
     )
@@ -1293,6 +1305,18 @@ def _site_nav(request=None) -> str:
 def _site_footer(brand) -> str:
     lang = brand.lang
     T = lambda k, **kw: i18n.t(lang, k, **kw)  # noqa: E731
+
+    def links(*pairs) -> str:
+        return "".join(f'<a class=foot-link href="{h}">{T(k)}</a>' for h, k in pairs)
+
+    if lang == "en":  # only pages that exist in English; the legal pages say that they do not
+        product = links(("/#product", "nav.product"), ("/#privacy", "nav.privacy"), ("/#pricing", "footer.link.pricing"))
+        reading = ""
+    else:
+        product = links(("/demo", "footer.link.demo"), ("/#priser", "footer.link.pricing"),
+                        ("/google-analytics-alternativ", "footer.link.vs_ga"),
+                        ("/integrasjoner", "footer.link.integrations"), ("/utviklere", "footer.link.api"))
+        reading = links(("/sporsmal", "footer.link.faq"), ("/blogg", "footer.link.blog"))
     return (
         "<footer class=site><div class=wrap><div class=foot-top>"
         "<div class=foot-brand>" + _wordmark(brand) +
@@ -1301,14 +1325,9 @@ def _site_footer(brand) -> str:
         '<a href="https://datamynt.no" rel=noopener>Datamynt AS</a><br>'
         f"{T('footer.org_line')}</p></div>"
         f"<div><h3>{T('footer.product')}</h3>"
-        f'<a class=foot-link href="/demo">{T("footer.link.demo")}</a>'
-        f'<a class=foot-link href="/#priser">{T("footer.link.pricing")}</a>'
-        f'<a class=foot-link href="/google-analytics-alternativ">{T("footer.link.vs_ga")}</a>'
-        f'<a class=foot-link href="/integrasjoner">{T("footer.link.integrations")}</a>'
-        f'<a class=foot-link href="/utviklere">{T("footer.link.api")}</a></div>'
+        f"{product}</div>"
         f"<div><h3>{T('footer.resources')}</h3>"
-        f'<a class=foot-link href="/sporsmal">{T("footer.link.faq")}</a>'
-        f'<a class=foot-link href="/blogg">{T("footer.link.blog")}</a>'
+        f"{reading}"
         f'<a class=foot-link href="https://status.sporlos.no" rel=noopener>{T("footer.link.status")}</a>'
         f'<a class=foot-link href="https://github.com/datamynt/sporlos" rel=noopener>{T("footer.link.source")}</a></div>'
         f"<div class=foot-duo><div><h3>{T('footer.contact')}</h3>"
@@ -1379,8 +1398,9 @@ async def og_image(request):
 # parser hopper over uquotede property=og:* og viser ingen thumbnail (verifisert
 # via Post Inspector 2026-06-12).
 def _og_meta(brand) -> str:
+    og = "og.png?v=blekk2" if brand is brands.SPORLOS else "og-trackless.png?v=snow1"
     return (
-        f'<meta property="og:image" content="https://{brand.domain}/static/og.png?v=blekk2">'
+        f'<meta property="og:image" content="https://{brand.domain}/static/{og}">'
         '<meta property="og:image:width" content="1200">'
         '<meta property="og:image:height" content="630">'
         '<meta property="og:image:type" content="image/png">'
@@ -1586,7 +1606,8 @@ async def landing(request):
         return i18n.t(lang, k, **kw)
 
     base = f"https://{brand.domain}"
-    js = (_LANDING_JS.replace("@@LAST_PREFIX@@", T("landing.live.last_prefix"))
+    snow = brand is brands.TRACKLESS
+    js = "" if snow else (_LANDING_JS.replace("@@LAST_PREFIX@@", T("landing.live.last_prefix"))
           .replace("@@LAST_SUFFIX@@", T("landing.live.last_suffix"))
           .replace("@@PAGEVIEWS@@", T("landing.live.pageviews"))
           .replace("@@BOUNCE@@", T("landing.live.bounce")))
@@ -1608,14 +1629,21 @@ async def landing(request):
         + "<style>"
         + _BRAND_CSS
         + _CHROME_CSS
-        + _LANDING_CSS
+        + (trackless_landing.CSS if snow else _LANDING_CSS)
         + "</style>"
         + _self_snippet(brand)
         + "</head><body>"  # eksplisitt head/body — LinkedIn-parseren er pirkete
         + """<div class=wrap>
 """
         + _site_nav(request)
-        + f"""
+        + ("</div>" + trackless_landing.main_html(brand) if snow else _sporlos_landing_body(T, brand))
+        + js + _site_footer(brand) + "</body></html>"
+    )
+
+
+def _sporlos_landing_body(T, brand) -> str:
+    """Everything between the header and the footer on sporlos.no."""
+    return f"""
 <header class=hero>
 <div>
   <span class="tag inn1">{T("landing.hero.tag")}</span>
@@ -1702,8 +1730,7 @@ async def landing(request):
 </section>
 
 </div>
-""" + js + _site_footer(brand) + "</body></html>"
-    )
+"""
 
 
 def _shell(request, title, inner, status_code=200):

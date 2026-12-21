@@ -23,7 +23,7 @@ os.environ.pop("DATABASE_URL", None)
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from app import brand, i18n, main, store  # noqa: E402
+from app import brand, i18n, landing, main, pricing, store  # noqa: E402
 from tests.isolation import isolate_module  # noqa: E402
 
 
@@ -48,8 +48,11 @@ class HostBrandTest(unittest.TestCase):
             with self.subTest(host=h):
                 self.assertIs(brand.host_brand(h), brand.SPORLOS)
 
-    def test_catalogs_have_the_same_keys(self):
-        self.assertEqual(set(i18n.NO), set(i18n.EN))
+    def test_every_english_key_used_by_the_shell_exists(self):
+        # A missing English key falls back to Norwegian silently, so look for the fallback itself.
+        with mock.patch.dict(i18n.NO, {k: "@@FALLBACK@@" for k in i18n.NO}):
+            html = main._site_footer(brand.TRACKLESS) + main._ld_landing(brand.TRACKLESS)
+        self.assertNotIn("@@FALLBACK@@", html)
         for k, v in i18n.EN.items():
             self.assertTrue(v.strip(), k)
 
@@ -72,28 +75,82 @@ class LandingBrandTest(unittest.TestCase):
     def test_english_front(self):
         h = self.en.text
         self.assertIn('<html lang="en">', h)
-        self.assertIn("<title>Trackless — web analytics without a cookie banner</title>", h)
+        self.assertIn("<title>Trackless: web analytics that leaves no tracks</title>", h)
         self.assertIn('<link rel="canonical" href="https://trackless.digital/">', h)
         self.assertIn('<meta property="og:url" content="https://trackless.digital/">', h)
+        self.assertIn("https://trackless.digital/static/og-trackless.png", h)
         self.assertIn('content="en_US"', h)
-        self.assertIn('data-api="https://trackless.digital/api/event"', h)
         self.assertIn(">trackless</a>", h)
-        self.assertIn("Try free for 30 days", h)
-        self.assertIn("Predictable pricing", h)
-        self.assertIn(">Choose Growth</a>", h)
-        self.assertIn("NOK incl. VAT", h)
-        self.assertIn("aria-label=Main menu", h)
-        # No Norwegian copy leaks into the English front (CSS/JS comments are not copy).
-        visible = re.sub(r"<(style|script)\b.*?</\1>", "", h, flags=re.S)
-        for leaked in ("Prøv gratis", "Priser", "Sporløs", "Velg ", "fluktfrekvens"):
+        self.assertIn('aria-label="Main menu"', h)
+        self.assertIn("Every night, the snow covers the tracks", h)
+
+    def test_no_norwegian_leaks_into_the_english_front(self):
+        visible = re.sub(r"<(style|script)\b.*?</\1>", "", self.en.text, flags=re.S)
+        for leaked in ("Prøv gratis", "Priser", "Sporløs", "Velg ", "fluktfrekvens", "DITT_SITE_ID"):
             self.assertNotIn(leaked, visible)
+        text = re.sub(r"<[^>]+>", " ", visible)
+        self.assertNotRegex(text, r"[æøåÆØÅ]")
+        self.assertNotRegex(text, r"\d,\d{2}\b(?!\d)")  # Norwegian decimals, 123,75
+
+    def test_install_snippet_points_at_trackless(self):
+        h = self.en.text
+        self.assertIn("YOUR_SITE_ID", h)
+        self.assertIn("https://trackless.digital/api/event", h)
+        self.assertNotIn("sporlos.no/api/event", h)
+
+    def test_english_prices_come_from_the_price_table(self):
+        for ore in (*pricing.PLAN_ORE.values(), pricing.BYRA_FROM_ORE):
+            self.assertIn(f"{landing.money(ore)}</b> NOK/month", self.en.text)
+            self.assertIn(f"{landing.money(pricing.incl(ore))} NOK incl. 25% VAT", self.en.text)
+        self.assertEqual(landing.money(12375), "123.75")
+        self.assertEqual(landing.money(149000), "1,490")
+
+    def test_english_links_resolve(self):
+        h = self.en.text
+        ids = set(re.findall(r'id="?([\w-]+)', h))
+        for href in set(re.findall(r'(?:href|src)="(/[^"]*|#[^"]*)"', h)):
+            path, _, frag = href.partition("#")
+            with self.subTest(href=href):
+                if frag:
+                    self.assertIn(frag, ids)
+                if path and path != "/":
+                    self.assertEqual(self.client.get(path, headers={"Host": "trackless.digital"}).status_code, 200)
+
+    def test_every_trackless_page_shares_one_frame(self):
+        for path in ("/", "/login", "/signup"):
+            h = self.client.get(path, headers={"Host": "trackless.digital"}).text
+            self.assertIn("<style>.wrap{max-width:1160px}</style><nav class=site", h, path)
+        self.assertNotIn("1160px", self.no.text)
+
+    def test_drawings_are_served_as_webp(self):
+        urls = re.findall(r'src="(/static/landing/[^"]+)"', self.en.text)
+        self.assertEqual(len(urls), 4)
+        for u in urls:
+            self.assertEqual(self.client.get(u).headers["content-type"], "image/webp")
+
+    def test_sample_figures_agree(self):
+        self.assertIn(f"<b>{sum(landing.DAYS):,}</b>unique visitors", self.en.text)
+        for rows in (landing.PAGES, landing.SOURCES, landing.COUNTRIES):
+            self.assertLessEqual(sum(v for _, v in rows), landing.PV)
+        sources, pages = dict(landing.SOURCES), dict(landing.PAGES)
+        moved = re.findall(r"<div>([^<]+)</div><span>(\d+) → (\d+)</span><b[^>]*>([+−]\d+)%", self.en.text)
+        self.assertEqual(len(moved), 4)
+        for name, before, now, pct in moved:
+            self.assertEqual(int(now), {**sources, **pages}[name])
+            self.assertEqual(int(pct.replace("−", "-")), round((int(now) / int(before) - 1) * 100))
 
     def test_english_front_does_not_overclaim_consent(self):
-        # "no consent needed" is unsettled outside Norway; the law card says rules differ by country.
-        h = self.en.text
-        self.assertIn("Consent rules differ by country", h)
-        self.assertNotIn("no consent", h.lower())
-        self.assertNotIn("consent-free", h.lower())
+        h = self.en.text.lower()
+        self.assertIn("rules differ between countries", h)
+        for claim in ("no consent", "consent-free", "no banner", "gdpr"):
+            self.assertNotIn(claim, h)
+
+    def test_trackless_never_measures_into_the_sporlos_site(self):
+        self.assertNotIn("6LIACtOSP-S7", self.en.text)
+        self.assertIn("6LIACtOSP-S7", self.no.text)
+        with mock.patch.dict(os.environ, {"TRACKLESS_SITE_ID": "abc123"}):
+            h = self.client.get("/", headers={"Host": "trackless.digital"}).text
+        self.assertIn('data-site="abc123" data-api="https://trackless.digital/api/event"', h)
 
     def test_norwegian_front_unchanged(self):
         h = self.no.text
@@ -115,17 +172,3 @@ class LandingBrandTest(unittest.TestCase):
                 h = self.client.get(path, headers={"Host": "sporlos.no"}).text
                 self.assertNotIn("Trackless", h)
 
-
-class HeroMonthTest(unittest.TestCase):
-    def test_month_name_follows_brand(self):
-        tid = store.create_tenant("Demo AS")
-        site = store.create_site(tid, "demo.example")
-        store.insert_event(site["id"], {"name": "pageview", "path": "/", "visitor_hash": "v1"})
-        with mock.patch.dict(os.environ, {"SPORLOS_DEMO_SITE": site["public_id"]}):
-            c = TestClient(main.app)
-            no = c.get("/api/hero", headers={"Host": "sporlos.no"}).json()
-            en = c.get("/api/hero", headers={"Host": "trackless.digital"}).json()
-        self.assertTrue(no["from"])
-        self.assertRegex(no["from"], r"^\d+\. (januar|februar|mars|april|mai|juni|juli|august|september|"
-                                   r"oktober|november|desember)$")
-        self.assertRegex(en["from"], r"^\d+ (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)$")

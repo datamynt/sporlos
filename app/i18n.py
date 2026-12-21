@@ -5,8 +5,9 @@ appears in the markup (HTML fragments are allowed and rendered as-is). Missing
 keys or an unknown language fall back to Norwegian, so adding a new string in
 the source language never breaks an existing front.
 
-Only public copy is in here so far (the landing page and the shared header and
-footer); dashboard and legal pages move over in follow-up PRs.
+In here so far: the shared header and footer, page metadata, and the Norwegian landing
+page. The English landing copy sits with its markup in app/landing.py. Dashboard and legal
+pages move over in follow-up PRs.
 """
 
 from __future__ import annotations
@@ -141,22 +142,21 @@ NO: dict[str, str] = {
                               '<a href="https://github.com/datamynt/sporlos">åpen kildekode (AGPL)</a> og kan '
                               'kjøres på egen server. Store virksomheter og kommuner: '
                               '<a href="mailto:{email}">ta kontakt</a>.',
-    "landing.price.login": 'Har du konto? <a href="/login">Logg inn</a>',
+    "landing.price.login": '<a href="/login">Har du konto? Logg inn</a>',
 }
 
 EN: dict[str, str] = {
     # ── head / meta ─────────────────────────────────────────────────────────
-    "meta.title": "Trackless — web analytics without a cookie banner",
-    "meta.description": "Cookie-free web analytics with no cookie banner. Built and operated in Norway.",
-    "meta.ld_description": "Cookie-free web analytics built in Norway — no cookie banner, no IP storage, "
+    "meta.title": "Trackless: web analytics that leaves no tracks",
+    "meta.description": "See what people read, where they came from and what they bought. No cookies, and no IP addresses stored.",
+    "meta.ld_description": "Cookie-free web analytics built in Norway. No stored IP addresses, "
                           "data in Norway.",
     # ── header ──────────────────────────────────────────────────────────────
     "nav.aria": "Main menu",
     "nav.menu": "Menu",
-    "nav.demo": "Demo",
+    "nav.product": "Product",
+    "nav.privacy": "Privacy",
     "nav.pricing": "Pricing",
-    "nav.vs_ga": "vs Google Analytics",
-    "nav.blog": "Blog",
     "nav.login": "Log in",
     "nav.try_free": "Try free",
     "nav.my_sites": "My sites",
@@ -164,119 +164,22 @@ EN: dict[str, str] = {
     "theme.toggle_title": "Switch light/dark",
     "theme.toggle_label": "Switch theme",
     # ── footer ──────────────────────────────────────────────────────────────
-    "footer.tagline": "Web analytics without cookies and without a cookie banner. Built and operated in Norway.",
+    "footer.tagline": "Web analytics without cookies. Built and operated in Norway.",
     "footer.service_from": "A service from",
     "footer.org_line": "Org. no.: 936 017 207<br>Maridalsveien 163, 0461 Oslo, Norway",
     "footer.product": "Product",
     "footer.resources": "Resources",
     "footer.contact": "Contact",
     "footer.legal": "Legal",
-    "footer.link.demo": "Demo",
     "footer.link.pricing": "Pricing",
-    "footer.link.vs_ga": "Trackless vs Google Analytics",
-    "footer.link.integrations": "Integrations",
-    "footer.link.api": "Developer API",
-    "footer.link.faq": "Questions and answers",
-    "footer.link.blog": "Blog",
     "footer.link.status": "Service status ↗",
     "footer.link.source": "Open source ↗",
-    "footer.link.privacy": "Privacy",
-    "footer.link.terms": "Terms of sale",
-    "footer.link.dpa": "Data processing agreement",
+    "footer.link.privacy": "Privacy (Norwegian)",
+    "footer.link.terms": "Terms (Norwegian)",
+    "footer.link.dpa": "Data processing agreement (Norwegian)",
     "footer.copyright": "© {year} Trackless – a service by Datamynt AS (org. no. 936 017 207)",
     "footer.part_of": "Part of",
     "footer.part_of_aria": "Part of Datamynt",
-    # ── landing: hero ───────────────────────────────────────────────────────
-    "landing.hero.tag": "Cookieless · no banner · built in Norway",
-    "landing.hero.h1": "Web analytics without the cookie&#8209;banner.",
-    "landing.hero.lede": "Trackless measures your website without cookies and without storing IP addresses. "
-                         "The numbers in the box are live: our own site sporlos.no, measured with Trackless.",
-    "landing.hero.cta_trial": "Try free for 30 days",
-    "landing.hero.compare": "Compare with Google Analytics →",
-    "landing.hero.fine": "No card · open source",
-    "landing.live.aria": "Trackless numbers for sporlos.no",
-    "landing.live.visitors_title": "Unique visitors summed per day. We do not follow anyone across days.",
-    "landing.live.visitors": "unique visitors",
-    "landing.live.bounce": "bounce rate",
-    "landing.live.pageviews": "page views",
-    "landing.live.today": "today",
-    "landing.live.open_dashboard": "The full dashboard →",
-    "landing.live.last_prefix": "last ",
-    "landing.live.last_suffix": " days",
-    # ── landing: why ────────────────────────────────────────────────────────
-    "landing.why.kicker": "Why",
-    "landing.why.h2": "Why is there no banner?",
-    "landing.why.intro": "Consent rules are triggered by what happens on the visitor's device. "
-                         "Trackless never touches it.",
-    "landing.why.li1": "Never sets cookies or stores anything in the browser",
-    "landing.why.li2": "Never stores IP addresses. The IP is used only for a one-way hash with a salt "
-                       "that is replaced every night",
-    "landing.why.li3": "No fingerprinting. Nothing linked across days or sites",
-    "landing.law.head_l": "Ekomloven (NO) · § 3-15",
-    "landing.law.head_r": "in force 2025",
-    "landing.law.quote": "Consent is required to <mark>store or read</mark> information in the user's "
-                         "communications equipment.",
-    "landing.law.source": "Free rendering — read the full provision at lovdata.no",
-    "landing.law.dom": "Trackless does neither.",
-    "landing.law.dom_small": "Consent rules differ by country — check local guidance for your market.",
-    # ── landing: features ───────────────────────────────────────────────────
-    "landing.features.kicker": "Features",
-    "landing.features.h2": "What you get",
-    "landing.f1.h": "The whole picture, not a sample",
-    "landing.f1.p": "With no banner you also count the people who would click “Reject”. Only visitors "
-                    "with Do Not Track or Global Privacy Control are left out. The numbers become more "
-                    "accurate than with GA, not less.",
-    "landing.f2.h": "Goals, funnels and campaigns",
-    "landing.f2.p": "Custom events, conversion rate, funnels with drop-off per step and UTM campaigns.",
-    "landing.f3.h": "Data in Norway",
-    "landing.f3.p": 'Run on our own server in Oslo. The tracking script is '
-                    '<a href="https://github.com/datamynt/sporlos-tracker">open source</a>, so you can check for yourself.',
-    "landing.f4.h": "A tiny script",
-    "landing.f4.p": "The tracking script is about 1 kB compressed — roughly one ninetieth the size of "
-                    "Google Analytics.",
-    "landing.f5.h": "Entry, exit and paths",
-    "landing.f5.p": "Where people land, where they leave the site and how they move. Sums only, never "
-                    "individuals.",
-    "landing.f6.h": "Verifiable numbers",
-    "landing.f6.p": "Daily totals are sealed in an independent public log so they cannot be changed "
-                    "afterwards. Included in every plan.",
-    # ── landing: install ────────────────────────────────────────────────────
-    "landing.install.kicker": "Installation",
-    "landing.install.h2": "One line, done",
-    "landing.install.p": "Paste it before <code>&lt;/head&gt;</code>. That is the whole installation. No "
-                         "cookies to configure, no banner to set up. You get your own site ID when you sign up.",
-    "landing.install.guides": 'Using WordPress, Shopify, Wix or similar? '
-                              '<a href="/integrasjoner">See the guides →</a>',
-    # ── landing: prices ─────────────────────────────────────────────────────
-    "landing.price.kicker": "Pricing",
-    "landing.price.h2": "Predictable pricing",
-    "landing.price.p": "The price follows the number of page views per month. Prices exclude VAT; the total "
-                       "including VAT is shown below. Businesses can pay annually by invoice and get two "
-                       "months free.",
-    "landing.plan.liten": "Small",
-    "landing.plan.vekst": "Growth",
-    "landing.plan.pro": "Pro",
-    "landing.plan.byra": "Agency",
-    "landing.plan.liten_what": "10,000 page views<br>1 site",
-    "landing.plan.vekst_what": "100,000 page views<br>10 sites",
-    "landing.plan.pro_what": "1M page views<br>15 sites",
-    "landing.plan.byra_what": "from 25 sites<br>price by agreement",
-    "landing.plan.per_month": "/mo",
-    "landing.plan.currency": "NOK",
-    "landing.plan.incl_vat": " NOK incl. VAT",
-    "landing.plan.from": "from ",
-    "landing.plan.choose": "Choose {name}",
-    "landing.plan.contact": "Contact us",
-    "landing.plan.contact_subject": "Agency plan",
-    "landing.price.loft_b": "We never stop measuring, and you never get a surprise bill.",
-    "landing.price.loft_small": "Over the limit? You get a warning and choose whether to upgrade.",
-    "landing.price.fine": "Every plan includes every feature, including sealed, verifiable numbers. "
-                          "Plans differ only in page views and number of sites.",
-    "landing.price.selfhost": 'No card. Want to self-host? Trackless is '
-                              '<a href="https://github.com/datamynt/sporlos">open source (AGPL)</a> and runs '
-                              'on your own server. Larger organisations and public bodies: '
-                              '<a href="mailto:{email}">get in touch</a>.',
-    "landing.price.login": 'Already have an account? <a href="/login">Log in</a>',
 }
 
 CATALOGS: dict[str, dict[str, str]] = {"no": NO, "en": EN}
