@@ -102,7 +102,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "app.dot_on": ("tilkoblet — data mottatt", "connected, data received"),
     "app.dot_wait": ("venter på første besøk", "waiting for the first visit"),
     "app.trial_over": (
-        "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\"><b>Prøveperioden er utløpt.</b> Tallene dine samles fortsatt (vi kaster aldri data) — velg en plan under for å fortsette.</p>",
+        "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\"><b>Prøveperioden er utløpt.</b> Tallene dine samles fortsatt. Velg en plan under for å beholde kontoen.</p>",
         "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\"><b>The trial has ended.</b> We are still counting your visits. Choose a plan below to keep your account.</p>"),
     "app.trial_until": ("Prøveperioden varer til ", "The trial lasts until "),
     "app.trial_free": (", gratis og uten kort.", ", free and without a card."),
@@ -683,7 +683,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "Nettstedene dine vokser – du har passert planens visninger",
         "Your sites are growing: you have passed your plan’s page views"),
     "mail.overage.body": (
-        "Hei,\n\nGratulerer, nettstedene dine vokser! Du har passert planens {limit} visninger denne måneden ({used} så langt).\n\nAlt måles fortsatt som før, og vi kaster aldri data. Men vurder gjerne å oppgradere, så planen passer trafikken:\n{link}\n\nVil du ikke ha slike varsler? Meld deg av her:\n{unsubscribe}\n\nSporløs",
+        "Hei,\n\nGratulerer, nettstedene dine vokser! Du har passert planens {limit} visninger denne måneden ({used} så langt).\n\nAlt måles fortsatt som før. Men vurder gjerne å oppgradere, så planen passer trafikken:\n{link}\n\nVil du ikke ha slike varsler? Meld deg av her:\n{unsubscribe}\n\nSporløs",
         "Hi,\n\nCongratulations, your sites are growing! You have passed your plan’s {limit} page views this month ({used} so far).\n\nEverything is still counted as before. Consider upgrading to a plan that fits your traffic:\n{link}\n\nDon’t want notices like this? Unsubscribe here:\n{unsubscribe}\n\nTrackless"),
     "mail.weekly.see": ("Se tallene: {link}", "See the numbers: {link}"),
     "mail.weekly.subject": ("Din uke på Sporløs", "Your week on Trackless"),
