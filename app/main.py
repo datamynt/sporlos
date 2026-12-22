@@ -78,6 +78,7 @@ PUBLIC_BASE = f"https://{_DOMAIN}" if _DOMAIN and "FYLL" not in _DOMAIN else "ht
 log = logging.getLogger("sporlos")
 
 _t = i18n.T  # text in the language of the request's brand
+_tn = i18n.TN  # the same, with a singular form for an English count of one
 
 
 def _base() -> str:
@@ -4693,6 +4694,11 @@ _CHART_JS = """<script>
 def _chart_js() -> str:
     """_CHART_JS with the number locale and the two words of the hover box."""
     js = _CHART_JS
+    if i18n.english():
+        js = js.replace("' unike besøkende \\u00b7 '",
+                        f"(p[3] === 1 ? ' {_t('chart.visitors_one')}' : ' {_t('chart.visitors').strip()}') + ' \\u00b7 '")
+        js = js.replace("' visninger'",
+                        f"(p[4] === 1 ? ' {_t('chart.views_one')}' : ' {_t('chart.views').strip()}')")
     for key, source in (("chart.locale", "nb-NO"), ("chart.visitors", " unike besøkende "),
                         ("chart.views", " visninger")):
         js = js.replace(source, _t(key))
@@ -4759,7 +4765,7 @@ def _bots_html(site_id: int, days: int, label: str, *, always: bool = False) -> 
     if b["total"]:
         stat = (
             '<div class=bstat>'
-            f'<div><b class=tot>{_fmt_n(b["total"])}</b><small>{_t('bots.hits_from')}</small></div>'
+            f'<div><b class=tot>{_fmt_n(b["total"])}</b><small>{_tn('bots.hits_from', b["total"])}</small></div>'
             + "".join(
                 f'<div><b>{_fmt_n(c["n"])}</b><small>{escape(_bot_class(c["class"]))}</small></div>'
                 for c in b["classes"]
@@ -4779,10 +4785,17 @@ def _bots_html(site_id: int, days: int, label: str, *, always: bool = False) -> 
     else:
         body = _t('bots.none', a=escape(label.lower()))
     return (
-        _t('bots.hint', a=_t('bots.h3'), b=since)
+        (_BOTS_EN_CSS if i18n.english() else "")
+        + _t('bots.hint', a=_t('bots.h3'), b=since)
         + body
         + _t('bots.caveat')
     )
+
+
+# On a phone the English robot names («empty user-agent») wrap instead of being cut off.
+_BOTS_EN_CSS = (
+    "<style>@media(max-width:560px){.bots td:first-child{white-space:normal;overflow-wrap:break-word}}</style>"
+)
 
 
 def _goals_html(goals, public_id, *, editable=True, extra=""):
@@ -4894,7 +4907,7 @@ def _ecom_html(site_id, days, *, always=False):
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_kr(rev, dom)}</div>'
             f'<small style="color:var(--muted)">{_t('ecom.revenue')}</small> {_delta(rev, prev_rev)}</div>'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_n(orders)}</div>'
-            f'<small style="color:var(--muted)">{_t('ecom.orders')}</small> {_delta(orders, prev_orders)}</div>'
+            f'<small style="color:var(--muted)">{_tn('ecom.orders', orders)}</small> {_delta(orders, prev_orders)}</div>'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_kr(aov, dom)}</div>'
             f'<small style="color:var(--muted)">{_t('ecom.aov')}</small> {_delta(aov, prev_aov)}</div>'
             "</div>"
@@ -4973,9 +4986,9 @@ def _stat_table(items, key, icon=None):
     return f"<table>{rows or '<tr><td>' + _t('common.no_data') + '</td></tr>'}</table>"
 
 
-def _visitors_label(days: int) -> str:
+def _visitors_label(days: int, count: int) -> str:
     """Over flere dager er tallet en sum av unike per dag (vi følger ingen over døgnet)."""
-    return _t("kpi.visitors") if days == 1 else _t("kpi.visitors_summed")
+    return _tn("kpi.visitors" if days == 1 else "kpi.visitors_summed", count)
 
 
 def _visitors_title(days: int) -> str:
@@ -5032,6 +5045,22 @@ def _segl_badge(size=26, card="var(--card)"):
     )
 
 
+def _seal_hash(rollup_hash) -> str:
+    """The first characters of a seal. English pages wrap them so that a phone can hide them."""
+    shown = f"{escape((rollup_hash or '')[:12])}…"
+    return f"<span class=vh>{shown}</span>" if i18n.english() else shown
+
+
+# On a phone the English column heads «Unique» and «Views» need the room the seal hash takes.
+# The narrowest phones have no room for the proof link either.
+_VERIFY_EN_CSS = (
+    "<style>@media(max-width:560px){.vt .vh{display:none}"
+    ".vt th:first-child,.vt td:first-child{width:3.6rem}"
+    ".vt th:nth-child(4),.vt td:nth-child(4){width:2.5rem}.vt th{font-size:.74rem}}"
+    "@media(max-width:385px){.vt th:nth-child(4),.vt td:nth-child(4){display:none}}</style>"
+)
+
+
 def _verify_table(rollups, public_id=None):
     """Forseglede dagstall m/ status. Med public_id lenkes hver dag til /proof
     (nedlastbart bevis) og hver forankring til en uavhengig kjede-utforsker."""
@@ -5056,7 +5085,7 @@ def _verify_table(rollups, public_id=None):
         rows.append(
             f"<tr><td>{escape(_short_date(day) if i18n.english() else day)}</td><td>{_fmt_n(r['visitors'])}</td><td>{_fmt_n(r['pageviews'])}</td>"
             f'<td style="font-family:monospace;font-size:.72rem;color:var(--muted)">'
-            f"{escape((r['rollup_hash'] or '')[:12])}…{proof_link}</td>"
+            f"{_seal_hash(r['rollup_hash'])}{proof_link}</td>"
             f"<td>{status}</td></tr>"
         )
     rr = "".join(rows)
@@ -5073,6 +5102,7 @@ def _verify_table(rollups, public_id=None):
         _t("verify.howto")
     )
     return (
+        f"{_VERIFY_EN_CSS if i18n.english() else ''}"
         f"<h3>{badge}<span style='display:inline-flex;align-items:center;gap:.5rem'>"
         f"{_segl_badge(22)}{_t('verify.h3')}</span></h3>"
         f"{_t('verify.intro')}"
@@ -5203,7 +5233,7 @@ def _area_chart(series, width=880, height=170, days=7):
         f'<line class=cx x1=-9 x2=-9 y1="{pad_top - 6}" y2="{height - pad_bot}" '
         'style="stroke:var(--line)" stroke-width="1.5"/>'
         "</svg><div class=cdot hidden></div><div class=ctip hidden></div></div>"
-        f'<div class=axis><span>{first}</span><span>{_t('chart.peak', n=_fmt_n(peak))}</span><span>{last}</span></div>'
+        f'<div class=axis><span>{first}</span><span>{_tn('chart.peak', peak, n=_fmt_n(peak))}</span><span>{last}</span></div>'
     )
 
 
@@ -5325,9 +5355,9 @@ padding:.6rem .9rem;font-size:.9rem;margin-bottom:1rem}}</style>
 <div class=head><h1>{escape(site["domain"])} <span class=muted style="font-size:1rem;font-weight:400">· {escape(suffix)}</span></h1>
 <div class=tabs>{tabs}</div></div>
 <div class=kpis>
-  <div class="card kpi" title="{_visitors_title(days)}"><b>{_fmt_n(s['visitors'])}</b><span>{_visitors_label(days)}</span>{_delta(s['visitors'], prev['visitors'])}</div>
-  <div class="card kpi" title="{_t('kpi.session_title')}"><b>{_fmt_n(s['sessions'])}</b><span>{_t('kpi.visits')}</span>{_delta(s['sessions'], prev['sessions'])}</div>
-  <div class="card kpi"><b>{_fmt_n(s['pageviews'])}</b><span>{_t('kpi.pageviews')}</span>{_delta(s['pageviews'], prev['pageviews'])}</div>
+  <div class="card kpi" title="{_visitors_title(days)}"><b>{_fmt_n(s['visitors'])}</b><span>{_visitors_label(days, s['visitors'])}</span>{_delta(s['visitors'], prev['visitors'])}</div>
+  <div class="card kpi" title="{_t('kpi.session_title')}"><b>{_fmt_n(s['sessions'])}</b><span>{_tn('kpi.visits', s['sessions'])}</span>{_delta(s['sessions'], prev['sessions'])}</div>
+  <div class="card kpi"><b>{_fmt_n(s['pageviews'])}</b><span>{_tn('kpi.pageviews', s['pageviews'])}</span>{_delta(s['pageviews'], prev['pageviews'])}</div>
   <div class="card kpi" title="{_t('kpi.bounce_title')}"><b>{_fmt_pct(s['bounce_rate'])}</b><span>{_t('kpi.bounce')}</span>{_delta(s['bounce_rate'], prev['bounce_rate'], invert=True)}</div>
   <div class="card kpi" title="{_t('kpi.depth_title')}"><b>{_fmt_dec(s['views_per_session'])}</b><span>{_t('kpi.depth')}</span></div>
 </div>
@@ -5810,10 +5840,10 @@ def _report_search_html(site_id: int, days: int) -> str:
         g, gp = sk["google"], skp["google"]
         stat = (
             '<div class=bstat>'
-            f'<div><b>{_fmt_n(g["clicks"])}</b><small>{_t('search.clicks_google')} {_delta(g["clicks"], gp["clicks"])}</small></div>'
-            f'<div><b>{_fmt_n(g["impressions"])}</b><small>{_t('search.impressions')}</small></div>'
+            f'<div><b>{_fmt_n(g["clicks"])}</b><small>{_tn('search.clicks_google', g["clicks"])} {_delta(g["clicks"], gp["clicks"])}</small></div>'
+            f'<div><b>{_fmt_n(g["impressions"])}</b><small>{_tn('search.impressions', g["impressions"])}</small></div>'
             f'<div><b>{_fmt_dec(g["position"], 1) if g["position"] is not None else "–"}</b><small>{_t('search.position')}</small></div>'
-            f'<div><b>{_fmt_n(ai["visitors"])}</b><small>{_t('search.ai_visits')} {_delta(ai["visitors"], aip["visitors"])}</small></div>'
+            f'<div><b>{_fmt_n(ai["visitors"])}</b><small>{_tn('search.ai_visits', ai["visitors"])} {_delta(ai["visitors"], aip["visitors"])}</small></div>'
             "</div>"
         )
         qrows = "".join(
@@ -5855,6 +5885,15 @@ def _report_search_html(site_id: int, days: int) -> str:
         f"<p style='font-size:.9rem'>{_t('search.ai_visits_cap')}<b>{_fmt_n(ai['visitors'])}</b> "
         f"{_delta(ai['visitors'], aip['visitors'])}</p>"
     )
+
+
+def _search_other(engine: str, row: dict) -> str:
+    """The line for a search engine that is not Google. English counts each word by itself."""
+    clicks, views = row["clicks"], row["impressions"]
+    if i18n.english():
+        return (f"{engine}: <b>{_fmt_n(clicks)}</b> {_tn('sum.clicks', clicks)} · "
+                f"{_fmt_n(views)} {_tn('sum.views', views)}.")
+    return _t("search.other", engine=engine, clicks=_fmt_n(clicks), views=_fmt_n(views))
 
 
 # Guides under «Show the tracking code». They exist in Norwegian only, so Trackless has no line.
@@ -6443,7 +6482,7 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
         kpiband = f"""<div class=kpiband>
   <div class="card kpihero">
     <div class=top>
-      <div><div class=lbl title="{_visitors_title(days)}">{_visitors_label(days).capitalize()} · {escape(label)}</div>
+      <div><div class=lbl title="{_visitors_title(days)}">{_visitors_label(days, s['visitors']).capitalize()} · {escape(label)}</div>
       <div class=big>{_fmt_n(s['visitors'])}</div>
       {_delta(s['visitors'], prev['visitors']) or '<small class="d d0">&nbsp;</small>'}</div>
       {hero_badge}
@@ -6451,8 +6490,8 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
     {chart}
   </div>
   <div class=kpisec>
-    <div class="card kpi" title="{_t('kpi.session_title')}"><b>{_fmt_n(s['sessions'])}</b><span>{_t('kpi.visits')}</span>{_delta(s['sessions'], prev['sessions'])}</div>
-    <div class="card kpi"><b>{_fmt_n(s['pageviews'])}</b><span>{_t('kpi.pageviews')}</span>{_delta(s['pageviews'], prev['pageviews'])}</div>
+    <div class="card kpi" title="{_t('kpi.session_title')}"><b>{_fmt_n(s['sessions'])}</b><span>{_tn('kpi.visits', s['sessions'])}</span>{_delta(s['sessions'], prev['sessions'])}</div>
+    <div class="card kpi"><b>{_fmt_n(s['pageviews'])}</b><span>{_tn('kpi.pageviews', s['pageviews'])}</span>{_delta(s['pageviews'], prev['pageviews'])}</div>
     <div class="card kpi" title="{_t('kpi.bounce_title')}"><b>{_fmt_pct(s['bounce_rate'])}</b><span>{_t('kpi.bounce')}</span>{_delta(s['bounce_rate'], prev['bounce_rate'], invert=True)}</div>
     <div class="card kpi" title="{_t('kpi.depth_title')}"><b>{_fmt_dec(s['views_per_session'])}</b><span>{_t('kpi.depth')}</span></div>
   </div>
@@ -6553,13 +6592,13 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
         sok_stat = (
             '<div style="display:flex;gap:.6rem 1.8rem;flex-wrap:wrap;margin:.4rem 0 1rem">'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_n(g["clicks"])}</div>'
-            f'<small style="color:var(--muted)">{_t('search.clicks_google')}</small> {_delta(g["clicks"], gp["clicks"])}</div>'
+            f'<small style="color:var(--muted)">{_tn('search.clicks_google', g["clicks"])}</small> {_delta(g["clicks"], gp["clicks"])}</div>'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_n(g["impressions"])}</div>'
-            f'<small style="color:var(--muted)">{_t('search.impressions')}</small> {_delta(g["impressions"], gp["impressions"])}</div>'
+            f'<small style="color:var(--muted)">{_tn('search.impressions', g["impressions"])}</small> {_delta(g["impressions"], gp["impressions"])}</div>'
             f'<div><div style="font-size:1.45rem;font-weight:700">{g["position"] if g["position"] is not None else "–"}</div>'
             f'<small style="color:var(--muted)">{_t('search.position')}</small> {pos_delta}</div>'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_n(ai["visitors"])}</div>'
-            f'<small style="color:var(--muted)">{_t('search.ai_visits')}</small> {_delta(ai["visitors"], aip["visitors"])}</div>'
+            f'<small style="color:var(--muted)">{_tn('search.ai_visits', ai["visitors"])}</small> {_delta(ai["visitors"], aip["visitors"])}</div>'
             "</div>"
         )
         q_rows = "".join(
@@ -6587,13 +6626,11 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
         extras = []
         if sk["bing"]["clicks"] or sk["bing"]["impressions"]:
             extras.append(
-                _t("search.other", engine="Bing", clicks=_fmt_n(sk['bing']['clicks']),
-                   views=_fmt_n(sk['bing']['impressions']))
+                _search_other("Bing", sk["bing"])
             )
         if sk["gmc"]["clicks"] or sk["gmc"]["impressions"]:
             extras.append(
-                _t("search.other", engine="Google Shopping", clicks=_fmt_n(sk['gmc']['clicks']),
-                   views=_fmt_n(sk['gmc']['impressions']))
+                _search_other("Google Shopping", sk["gmc"])
             )
         ai_src = store.ai_referral_sources(site["id"], days)
         if ai_src:
@@ -6806,12 +6843,12 @@ def report_page(request):
     kpis_html = (
         '<div class=rp-kpis>'
         f'<div class=rp-kpi><div class=n>{_fmt_n(k["visitors"]["now"])}</div>'
-        f'<div class=l>{escape(_visitors_label(days))}</div>'
+        f'<div class=l>{escape(_visitors_label(days, k["visitors"]["now"]))}</div>'
         f'{_delta(k["visitors"]["now"], k["visitors"]["prev"])}</div>'
         f'<div class=rp-kpi><div class=n>{_fmt_n(k["pageviews"]["now"])}</div>'
-        f'<div class=l>{_t('kpi.pageviews')}</div>{_delta(k["pageviews"]["now"], k["pageviews"]["prev"])}</div>'
+        f'<div class=l>{_tn('kpi.pageviews', k["pageviews"]["now"])}</div>{_delta(k["pageviews"]["now"], k["pageviews"]["prev"])}</div>'
         f'<div class=rp-kpi><div class=n>{_fmt_n(k["sessions"]["now"])}</div>'
-        f'<div class=l>{_t('kpi.visits')}</div>{_delta(k["sessions"]["now"], k["sessions"]["prev"])}</div>'
+        f'<div class=l>{_tn('kpi.visits', k["sessions"]["now"])}</div>{_delta(k["sessions"]["now"], k["sessions"]["prev"])}</div>'
         f'<div class=rp-kpi><div class=n>{_fmt_pct(k["bounce_rate"]["now"], 0)}</div>'
         f'<div class=l>{_t('kpi.bounce')}</div>{_delta(k["bounce_rate"]["now"], k["bounce_rate"]["prev"], invert=True)}</div>'
         f'<div class=rp-kpi><div class=n>{_fmt_dec(k["views_per_session"]["now"], 1)}</div>'

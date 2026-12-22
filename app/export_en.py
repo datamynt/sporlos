@@ -62,7 +62,7 @@ COLUMNS = {
 }
 
 # Values the store writes itself.
-_STORED = {"direkte": "direct", "ukjent": "unknown", "Annet": "Other", "mobil": "mobile"}
+STORED = {"direkte": "direct", "ukjent": "unknown", "Annet": "Other", "mobil": "mobile"}
 _PLANS = {"liten": "small", "vekst": "growth"}
 _DIMENSIONS = {
     "totalt": "total", "side": "page", "kilde": "source", "land": "country", "region": "region", "enhet": "device",
@@ -94,15 +94,15 @@ def table(name: str, header: list[str], rows):
     def one(row):
         row = list(row)
         for i in stored:
-            row[i] = _STORED.get(row[i], row[i])
+            row[i] = STORED.get(row[i], row[i])
         if name == "daglige_fordelinger.csv":
             dim = row[1] = _DIMENSIONS.get(row[1], row[1])
             if dim == "total":
                 row[2] = _KPI.get(row[2], row[2])
             elif dim in _STORED_DIMS:
-                row[2] = _STORED.get(row[2], row[2])
+                row[2] = STORED.get(row[2], row[2])
         elif name == "land.csv":  # countries are stored in English
-            row[0] = row[1] = _STORED.get(row[1], row[1])
+            row[0] = row[1] = STORED.get(row[1], row[1])
         elif name == "konto.csv":
             i = header.index("plan")
             row[i] = _PLANS.get(row[i], row[i])

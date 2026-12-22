@@ -26,7 +26,7 @@ os.environ.pop("DATABASE_URL", None)
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from app import brand, i18n, i18n_app, mailer, main, notify, store  # noqa: E402
+from app import brand, i18n, i18n_app, mailer, main, notify, store, summary  # noqa: E402
 from tests.isolation import isolate_module  # noqa: E402
 
 SENT: list[tuple[str, str, str, str]] = []  # (brand name, to, subject, body)
@@ -167,6 +167,19 @@ class TracklessAccountTest(_Norwegian):
         for name in z.namelist():
             self.assertIn(name.rsplit("/", 1)[-1], readme + "README.txt")
 
+    def test_api_values(self):
+        key = store.create_api_key(self.tid, "test")["key"]
+        auth = {"Authorization": f"Bearer {key}"}
+        url = f"/api/v1/breakdown?site={self.site}&prop=sources"
+        self.assertEqual([r["value"] for r in self.c.get(url, headers=auth).json()["breakdown"]], ["direct"])
+        stats = self.c.get(f"/api/v1/stats?site={self.site}", headers=auth).json()["stats"]
+        self.assertEqual([r["src"] for r in stats["top_sources"]], ["direct"])
+        # sporlos.no answers with the values it has always had.
+        no = TestClient(main.app, base_url="https://sporlos.no")
+        self.assertEqual([r["value"] for r in no.get(url, headers=auth).json()["breakdown"]], ["direkte"])
+        stats = no.get(f"/api/v1/stats?site={self.site}", headers=auth).json()["stats"]
+        self.assertEqual([r["src"] for r in stats["top_sources"]], ["direkte"])
+
     def test_api_errors(self):
         r = self.c.get("/api/v1/sites")
         self.assertEqual(r.json(), {"error": "invalid or missing API key"})
@@ -185,6 +198,21 @@ class TwoFrontsTest(unittest.TestCase):
         tid, _uid = store.create_account("Gammel AS", "gammel@example.no", "x")
         self.assertIsNone(store.tenant_brand(tid))
         self.assertIs(brand.by_slug(store.tenant_brand(tid)), brand.SPORLOS)
+
+    def test_a_count_of_one_is_singular_in_english_only(self):
+        with brand.use(brand.TRACKLESS):
+            self.assertEqual(i18n.TN("kpi.visits", 1), "visit")
+            self.assertEqual(i18n.TN("kpi.visits", 2), "visits")
+            self.assertEqual(i18n.TN("chart.peak", 1, n="1"), "peak: 1 visitor")
+        with brand.use(brand.SPORLOS):
+            self.assertEqual(i18n.TN("kpi.visits", 1), i18n.T("kpi.visits"))
+
+    def test_lists_in_the_weekly_mail_use_commas_in_english_only(self):
+        notes = [{"day": "2026-12-01", "text": "one"}, {"day": "2026-12-02", "text": "two"}]
+        with brand.use(brand.TRACKLESS):
+            self.assertNotIn(";", summary._notes_phrase(notes))
+        with brand.use(brand.SPORLOS):
+            self.assertIn("; ", summary._notes_phrase(notes))
 
     def test_mail_sender_name_follows_the_front(self):
         os.environ["MAIL_FROM"] = "Sporløs <post@example.no>"

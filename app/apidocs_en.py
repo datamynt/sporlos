@@ -47,7 +47,9 @@ was switched on. For days before that there are only the totals (page views, vis
 <tr><td><code>GET /api/v1/bots</code></td><td>robots, AI crawlers and AI agents, counted on their own and never in the visitor numbers: hits per class, a top list of robots and the pages AI crawlers read</td></tr>
 <tr><td><code>GET /api/v1/anchors</code></td><td>sealed daily totals: sha256 hash and blockchain txid, which show that past numbers have not been changed afterwards</td></tr>
 </table>
-<p class=muted>All answers are JSON. Countries are returned as ISO codes. Errors give
+<p class=muted>All answers are JSON. Countries are returned as English names. A visit with no referrer has the
+source <code>direct</code>, a value we could not tell is <code>unknown</code> or <code>Other</code>, and the
+devices are <code>desktop</code>, <code>mobile</code> and <code>tablet</code>. Errors give
 <code>{{"error": "..."}}</code> with 400/401/403/404. <code>POST /api/v1/sites</code> is the only
 call that writes. It only creates an empty site under your own account, and never changes
 measured data. Keys can be withdrawn on the dashboard at any time.</p>

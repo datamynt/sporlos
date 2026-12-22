@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 
 from starlette.responses import JSONResponse
 
-from app import botcount, i18n, store
+from app import botcount, export_en, i18n, store
 from app.useragent import BOT_CLASSES, BOT_CLASSES_EN
 
 _PERIOD_DAYS = {"1": 1, "7": 7, "30": 30, "90": 90, "180": 180, "365": 365}
@@ -35,6 +35,20 @@ _MAX_BODY = 8192
 
 def _err(msg: str, status: int) -> JSONResponse:
     return JSONResponse({"error": msg}, status_code=status)
+
+
+def _en(rows: list[dict], field: str) -> list[dict]:
+    """Trackless answers in English: the placeholders the store writes itself (direkte, ukjent,
+    Annet, mobil) are translated in this one field. sporlos.no returns them as stored."""
+    if not i18n.english():
+        return rows
+    return [{**r, field: export_en.STORED.get(r[field], r[field])} for r in rows]
+
+
+def _en_stats(s: dict) -> dict:
+    """`_en` for the lists of /stats. Paths and campaign tags are the customer's own words."""
+    fields = {"top_sources": "src", "devices": "k", "browsers": "k", "os": "k", "countries": "k", "regions": "k"}
+    return {**s, **{name: _en(s[name], field) for name, field in fields.items() if name in s}}
 
 
 def _auth(request) -> dict | None:
@@ -154,13 +168,13 @@ def stats(request):
         prev = store.kpis(site["id"], window=store.month_window(month, offset=1))
         return JSONResponse(
             {"site": request.query_params.get("site"), "month": month,
-             "stats": s, "previous_period": prev}
+             "stats": _en_stats(s), "previous_period": prev}
         )
     s = store.stats(site["id"], days)
     prev = store.kpis(site["id"], days, offset=1)
     return JSONResponse(
         {"site": request.query_params.get("site"), "period_days": days,
-         "stats": s, "previous_period": prev}
+         "stats": _en_stats(s), "previous_period": prev}
     )
 
 
@@ -194,15 +208,19 @@ def breakdown(request):
     month, err = _month(request)
     if err:
         return err
+
+    def values(rows: list[dict]) -> list[dict]:
+        return rows if prop == "pages" else _en(rows, "value")  # a path is the customer's own
+
     if month:
         return JSONResponse(
             {"site": request.query_params.get("site"), "month": month, "prop": prop,
-             "breakdown": store.api_breakdown(site["id"], 0, prop, limit,
-                                              window=store.month_window(month))}
+             "breakdown": values(store.api_breakdown(site["id"], 0, prop, limit,
+                                                     window=store.month_window(month)))}
         )
     return JSONResponse(
         {"site": request.query_params.get("site"), "period_days": days, "prop": prop,
-         "breakdown": store.api_breakdown(site["id"], days, prop, limit)}
+         "breakdown": values(store.api_breakdown(site["id"], days, prop, limit))}
     )
 
 
@@ -258,8 +276,8 @@ def ecommerce(request):
         {"site": request.query_params.get("site"), "period_days": days,
          "orders": ec["orders"], "revenue": ec["by_currency"], "currency": dom,
          "products": store.top_products(site["id"], days, dom, limit),
-         "sources": store.revenue_by_source(site["id"], days, dom, limit),
-         "payment_methods": store.revenue_by_payment(site["id"], days, dom, limit)}
+         "sources": _en(store.revenue_by_source(site["id"], days, dom, limit), "src"),
+         "payment_methods": _en(store.revenue_by_payment(site["id"], days, dom, limit), "method")}
     )
 
 

@@ -18,6 +18,7 @@ from app import i18n
 from app.insights import MOVER_MIN_ABS, MOVER_MIN_PCT, QUERY_MIN_ABS
 
 T = i18n.T
+TN = i18n.TN
 
 def _period_phrase(days: int) -> str:
     if days in (1, 7, 30, 90, 180, 365):
@@ -119,11 +120,16 @@ def _mover_label(dim: str, key: str) -> str:
     return _shown(key)
 
 
+def _join(parts: list[str]) -> str:
+    """A list inside one sentence. English uses commas, Norwegian keeps its semicolons."""
+    return (", " if i18n.english() else "; ").join(parts)
+
+
 def _notes_phrase(notes: list[dict], limit: int = 3) -> str:
     bits = [T("sum.note_bit", date=_dmy(n["day"]), text=n["text"]) for n in notes[:limit]]
     if len(notes) > limit:
         bits.append(T('sum.more', a=len(notes) - limit))
-    return "; ".join(bits)
+    return _join(bits)
 
 
 def bullets(facts: dict) -> list[str]:
@@ -136,7 +142,7 @@ def bullets(facts: dict) -> list[str]:
     if pv["now"] == 0:
         line = T("sum.no_visits", period=_period_phrase(days))
         if pv["prev"]:
-            line += T('sum.prev_views', a=_n(pv['prev']))
+            line += TN('sum.prev_views', pv['prev'], a=_n(pv['prev']))
         out.append(line)
     else:
         vis_label = T("sum.visitors") if days == 1 else T("sum.visitors_summed")
@@ -170,7 +176,7 @@ def bullets(facts: dict) -> list[str]:
     if pv["now"] and top_page:
         share = _pct(top_page["share"], 0) if top_page["share"] else ""
         out.append(
-            T("sum.top_page", path=top_page['path'], views=_n(top_page['pageviews']))
+            TN("sum.top_page", top_page['pageviews'], path=top_page['path'], views=_n(top_page['pageviews']))
             + (T("sum.of_traffic_paren", share=share) if share else "") + "."
         )
     top_src = facts.get("top_source")
@@ -208,7 +214,7 @@ def bullets(facts: dict) -> list[str]:
             if ec.get("top_product") and orders["now"]:
                 tp = ec["top_product"]
                 line += (
-                    T("sum.best_seller", name=tp['name'], qty=_n(tp['qty']),
+                    TN("sum.best_seller", tp['qty'], name=tp['name'], qty=_n(tp['qty']),
                       amount=_kr(tp['revenue_cents'], ec['currency']))
                 )
         out.append(line)
@@ -229,9 +235,9 @@ def bullets(facts: dict) -> list[str]:
             line += "."
             extras = []
             if se["bing"]["clicks"]["now"] or se["bing"]["impressions"]["now"]:
-                extras.append(f"Bing: {_n(se['bing']['clicks']['now'])} " + T("sum.clicks"))
+                extras.append(f"Bing: {_n(se['bing']['clicks']['now'])} " + TN("sum.clicks", se['bing']['clicks']['now']))
             if se["gmc"]["clicks"]["now"] or se["gmc"]["impressions"]["now"]:
-                extras.append(f"Google Shopping: {_n(se['gmc']['clicks']['now'])} " + T("sum.clicks"))
+                extras.append(f"Google Shopping: {_n(se['gmc']['clicks']['now'])} " + TN("sum.clicks", se['gmc']['clicks']['now']))
             if extras:
                 line += " " + " · ".join(extras) + "."
             out.append(line)
@@ -260,15 +266,15 @@ def change_bullets(changes: dict, limit: int = 3) -> list[str]:
             f"({_n(r['prev'])} → {_n(r['now'])})"
             for r in rows
         ]
-        out.append(T(f"sum.dims.{dim}") + ": " + "; ".join(parts) + ".")
+        out.append(T(f"sum.dims.{dim}") + ": " + _join(parts) + ".")
     qrows = (changes.get("queries") or [])[:limit]
     if qrows:
         parts = [
-            T("sum.query_move", query=r['k'], diff=_signed(r['diff']), prev=_n(r['prev_clicks']),
+            TN("sum.query_move", abs(r['diff']), query=r['k'], diff=_signed(r['diff']), prev=_n(r['prev_clicks']),
               now=_n(r['clicks']))
             for r in qrows
         ]
-        out.append(T("sum.queries") + "; ".join(parts) + ".")
+        out.append(T("sum.queries") + _join(parts) + ".")
     return out
 
 
@@ -327,7 +333,7 @@ def render_inner(facts: dict) -> str:
             f'<div class="mg-k">{T("sum.k.best_day")}</div>'
             '<div class="mg-besttop">'
             f'<span class="mg-date">{escape(_long_date(best["day"]))}</span>'
-            f'<span class="mg-nums"><b>{_n(best["pageviews"])}</b> {T("sum.u.pageviews")} · '
+            f'<span class="mg-nums"><b>{_n(best["pageviews"])}</b> {TN("sum.u.pageviews", best["pageviews"])} · '
             f'<b>{_n(best["visitors"])}</b> {T("sum.u.unique")}</span>'
             "</div>"
             f"{_day_strip(series, notes, best['day'])}"
@@ -344,7 +350,7 @@ def render_inner(facts: dict) -> str:
             '<div class="mg-tile">'
             f'<div class="mg-k">{T("sum.k.top_page")}</div>'
             f'<div class="mg-title">{escape(str(top_page["path"]))}</div>'
-            f'<div class="mg-stat"><b>{_n(top_page["pageviews"])}</b> {T("sum.u.pageviews")}</div>'
+            f'<div class="mg-stat"><b>{_n(top_page["pageviews"])}</b> {TN("sum.u.pageviews", top_page["pageviews"])}</div>'
             '<div class="mg-share">'
             f'<div class="mg-track" role="img" aria-label="{escape(T("sum.of_traffic", share=share_pct))}">'
             f'<span style="width:{max(2.0, min(share_n, 100)):.1f}%"></span></div>'
@@ -361,7 +367,7 @@ def render_inner(facts: dict) -> str:
             '<div class="mg-tile">'
             f'<div class="mg-k">{T("sum.k.top_source")}</div>'
             f'<div class="mg-title">{escape(label)}</div>'
-            f'<div class="mg-stat"><b>{_n(top_src["pageviews"])}</b> {T("sum.u.pageviews")}</div>'
+            f'<div class="mg-stat"><b>{_n(top_src["pageviews"])}</b> {TN("sum.u.pageviews", top_src["pageviews"])}</div>'
             '<div class="mg-share">'
             f'<div class="mg-track" role="img" aria-label="{escape(T("sum.of_views", share=share_pct))}">'
             f'<span style="width:{max(2.0, min(share_n, 100)):.1f}%"></span></div>'
@@ -408,7 +414,7 @@ def render_inner(facts: dict) -> str:
                 tp = ec["top_product"]
                 top_p = (
                     f'<div class="mg-sub">{T("sum.best_seller_label")} <b>'
-                    f'{escape(str(tp["name"]))}</b> · {_n(tp["qty"])} {T("sum.pcs")} · '
+                    f'{escape(str(tp["name"]))}</b> · {_n(tp["qty"])} {TN("sum.pcs", tp["qty"])} · '
                     f'{escape(_kr(tp["revenue_cents"], cur))}</div>'
                 )
             body = (
@@ -442,9 +448,9 @@ def render_inner(facts: dict) -> str:
                 pos_html += "</div>"
             extras = []
             if se["bing"]["clicks"]["now"] or se["bing"]["impressions"]["now"]:
-                extras.append(f'Bing: {_n(se["bing"]["clicks"]["now"])} {T("sum.clicks")}')
+                extras.append(f'Bing: {_n(se["bing"]["clicks"]["now"])} {TN("sum.clicks", se["bing"]["clicks"]["now"])}')
             if se["gmc"]["clicks"]["now"] or se["gmc"]["impressions"]["now"]:
-                extras.append(f'Google Shopping: {_n(se["gmc"]["clicks"]["now"])} {T("sum.clicks")}')
+                extras.append(f'Google Shopping: {_n(se["gmc"]["clicks"]["now"])} {TN("sum.clicks", se["gmc"]["clicks"]["now"])}')
             extra_html = (
                 f'<div class="mg-sub mg-muted">{escape(" · ".join(extras))}</div>'
                 if extras
@@ -454,8 +460,8 @@ def render_inner(facts: dict) -> str:
                 f'<div class="mg-srow"><div class="mg-srow-l">{T("sum.google_tile")} '
                 f'<span class="mg-muted">{T("sum.until")}</span></div>'
                 '<div class="mg-srow-f">'
-                f'<span><b>{_n(g["clicks"]["now"])}</b> {T("sum.clicks")} {_chip_from_stat(g["clicks"])}</span>'
-                f'<span><b>{_n(g["impressions"]["now"])}</b> {T("sum.views")} {_chip_from_stat(g["impressions"])}</span>'
+                f'<span><b>{_n(g["clicks"]["now"])}</b> {TN("sum.clicks", g["clicks"]["now"])} {_chip_from_stat(g["clicks"])}</span>'
+                f'<span><b>{_n(g["impressions"]["now"])}</b> {TN("sum.views", g["impressions"]["now"])} {_chip_from_stat(g["impressions"])}</span>'
                 f"</div>{pos_html}{extra_html}</div>"
             )
         ai = se["ai"]
@@ -463,7 +469,7 @@ def render_inner(facts: dict) -> str:
             srows.append(
                 f'<div class="mg-srow"><div class="mg-srow-l">{T("sum.ai_visits")}</div>'
                 '<div class="mg-srow-f">'
-                f'<span><b>{_n(ai["now"])}</b> {T("sum.u.visitors")} {_chip_from_stat(ai)}</span>'
+                f'<span><b>{_n(ai["now"])}</b> {TN("sum.u.visitors", ai["now"])} {_chip_from_stat(ai)}</span>'
                 "</div></div>"
             )
         if srows:
@@ -514,10 +520,10 @@ def render_inner(facts: dict) -> str:
         movers.append({
             "dim": T("sum.dim_query"),
             "label": T("sum.quoted", text=r["k"]),
-            "num": f"{_n(r['prev_clicks'])} → {_n(r['clicks'])} " + T("sum.clicks"),
+            "num": f"{_n(r['prev_clicks'])} → {_n(r['clicks'])} " + TN("sum.clicks", r["clicks"]),
             "diff": int(r["diff"]),
             "prev": int(r["prev_clicks"]),
-            "unit": T("sum.clicks"),
+            "unit": TN("sum.clicks", abs(int(r["diff"]))),
         })
     if movers:
         max_abs = max(abs(m["diff"]) for m in movers) or 1
@@ -611,7 +617,7 @@ def _day_strip(series: list[dict], notes: list[dict], peak_day: str | None) -> s
         h = (base - top) * (v / peak_val) if v else 0.0
         x = 4 + i * slot + (slot - bw) / 2
         y = base - h
-        label = T("sum.day_label", date=_dmy(d), n=_n(v))
+        label = TN("sum.day_label", v, date=_dmy(d), n=_n(v))
         if i == peak_idx or v:
             cls = "mg-b peak" if i == peak_idx else "mg-b"
             parts.append(

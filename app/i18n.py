@@ -217,6 +217,14 @@ def english() -> bool:
     return brands.current().lang == "en"
 
 
+def TN(key: str, count, **kw) -> str:
+    """`T(key)`, or `T(key + "_one")` on an English page when `count` is exactly one.
+    Norwegian keeps the one form it has, so its text does not change."""
+    if count == 1 and english():
+        key += "_one"
+    return T(key, **kw)
+
+
 # ── English dates ─────────────────────────────────────────────────────────────
 # Spelled out here: the server's locale must not decide what a customer reads.
 EN_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",

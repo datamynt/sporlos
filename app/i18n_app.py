@@ -103,7 +103,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "app.dot_wait": ("venter på første besøk", "waiting for the first visit"),
     "app.trial_over": (
         "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\"><b>Prøveperioden er utløpt.</b> Tallene dine samles fortsatt (vi kaster aldri data) — velg en plan under for å fortsette.</p>",
-        "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\"><b>The trial has ended.</b> Your numbers are still collected (we never throw data away). Choose a plan below to continue.</p>"),
+        "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\"><b>The trial has ended.</b> We are still counting your visits. Choose a plan below to keep your account.</p>"),
     "app.trial_until": ("Prøveperioden varer til ", "The trial lasts until "),
     "app.trial_free": (", gratis og uten kort.", ", free and without a card."),
     "app.over_limit": (
@@ -126,7 +126,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "app.price_incl": ("{total} kr inkl. mva · {what}", "{total} NOK incl. VAT · {what}"),
     "app.choose_plan": (
         "<div class=card><b>Velg plan</b><p class=fine style=\"margin:.2rem 0 .7rem\">Priser eks. mva. Du velger kort, Vipps eller årlig faktura (2 måneder gratis) på neste side.</p>",
-        "<div class=card><b>Choose a plan</b><p class=fine style=\"margin:.2rem 0 .7rem\">Prices excl. VAT. You choose card, Vipps or annual invoice (2 months free) on the next page.</p>"),
+        "<div class=card><b>Choose a plan</b><p class=fine style=\"margin:.2rem 0 .7rem\">Prices excl. VAT. On the next page you can pay by card, Vipps or, for Norwegian companies, annual invoice (2 months free).</p>"),
     "app.all_plans": (
         "<p class=fine style=\"margin:.7rem 0 0\">Alle planer har alle funksjoner, også forseglede, verifiserbare tall. Byrå, fra {n} nettsteder, har pris etter avtale: <a href=\"mailto:post@sporlos.no?subject=Byr%C3%A5-avtale\">ta kontakt</a>.</p></div>",
         "<p class=fine style=\"margin:.7rem 0 0\">All plans have all features, including sealed, verifiable numbers. Agency, from {n} sites, is priced by agreement: <a href=\"mailto:post@sporlos.no?subject=Agency%20agreement\">contact us</a>.</p></div>"),
@@ -140,11 +140,11 @@ TEXT: dict[str, tuple[str, str]] = {
     "app.api_intro": (
         "<p class=fine style=\"margin:.2rem 0 .6rem\">Nøkler som bare kan lese, for KI-verktøy og integrasjoner. API-et gir bare summer, aldri enkeltregistreringer. <a href=\"/utviklere\">Dokumentasjon</a>.</p>",
         "<p class=fine style=\"margin:.2rem 0 .6rem\">Read-only keys for AI tools and integrations. The API only returns totals, never single records. <a href=\"/utviklere\">Documentation</a>.</p>"),
-    "app.key_name_ph": ("Navn (f.eks. Claude)", "Name (e.g. Claude)"),
+    "app.key_name_ph": ("Navn (f.eks. Claude)", "Key name"),
     "app.key_create": ("Lag API-nøkkel", "Create API key"),
     "app.pw.ok": (
         "<p style=\"background:var(--ok-bg);color:var(--ok-ink);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Passordet er byttet.</p>",
-        "<p style=\"background:var(--ok-bg);color:var(--ok-ink);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">The password is changed.</p>"),
+        "<p style=\"background:var(--ok-bg);color:var(--ok-ink);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Your password has been changed.</p>"),
     "app.pw.wrong": (
         "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Feil nåværende passord.</p>",
         "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Wrong current password.</p>"),
@@ -231,7 +231,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "By creating an account you accept the <a href=\"/vilkar\">terms (Norwegian)</a> and the <a href=\"/databehandleravtale\">data processing agreement (Norwegian)</a>."),
     "auth.accept_terms_login": (
         "Første gang med Google eller Microsoft? Da oppretter vi en konto, og du godtar <a href=\"/vilkar\">salgsbetingelsene</a> og <a href=\"/databehandleravtale\">databehandleravtalen</a>.",
-        "First time with Google or Microsoft? Then we create an account for you, and you accept the <a href=\"/vilkar\">terms (Norwegian)</a> and the <a href=\"/databehandleravtale\">data processing agreement (Norwegian)</a>."),
+        "First time with Google or Microsoft? We will create an account for you, and by continuing you accept the <a href=\"/vilkar\">terms (Norwegian)</a> and the <a href=\"/databehandleravtale\">data processing agreement (Norwegian)</a>."),
     "auth.continue_with_word": ("Fortsett med ", "Continue with "),
     "auth.or": ("eller", "or"),
     "auth.sso.failed": (
@@ -362,7 +362,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "bill.pay_card": ("Betal med kort", "Pay by card"),
     "bill.vipps_image": ("vipps-betal-med-no.svg", "vipps-pay-with-vipps-en.svg"),
     "bill.vipps_alt": ("Betal med Vipps", "Pay with Vipps"),
-    "bill.pay_invoice": ("Årlig faktura (for bedrifter)", "Annual invoice (for businesses)"),
+    "bill.pay_invoice": ("Årlig faktura (for bedrifter)", "Annual invoice (Norwegian companies only)"),
     "bill.title": ("Betaling", "Payment"),
     "bill.almost": ("Nesten i mål", "Almost there"),
     "bill.you_chose": ("Du har valgt", "You chose"),
@@ -374,12 +374,12 @@ TEXT: dict[str, tuple[str, str]] = {
         "Card and Vipps are charged monthly, and you can cancel at any time."),
     "bill.annual_offer": (
         "Årlig faktura: {price} kr eks. mva\n({total} kr inkl. mva) for 12 måneder, altså 2 måneder gratis.\nSendes på e-post eller EHF, 14 dagers betalingsfrist.",
-        "Annual invoice: {price} NOK excl. VAT\n({total} NOK incl. VAT) for 12 months, which is 2 months free.\nSent by e-mail or EHF, payment due within 14 days."),
+        "Annual invoice for Norwegian companies: {price} NOK excl. VAT\n({total} NOK incl. VAT) for 12 months, which is 2 months free.\nSent by e-mail or as EHF (Norwegian e-invoice). Payment is due within 14 days."),
     "bill.or_trial": ("Eller prøv gratis i 30 dager først →", "Or try it free for 30 days first →"),
     "bill.invoice.h1": ("Årlig faktura", "Annual invoice"),
     "bill.invoice.lede": (
         "<b>Sporløs {plan}</b> i 12 måneder:\n{price} kr eks. mva, <b>{total} kr inkl. mva</b>\n(10 måneders pris). Planen starter med en gang; fakturaen kommer innen to virkedager,\nmed 14 dagers betalingsfrist.",
-        "<b>Trackless {plan}</b> for 12 months:\n{price} NOK excl. VAT, <b>{total} NOK incl. VAT</b>\n(the price of 10 months). The plan starts at once. The invoice arrives within two business days,\nand payment is due within 14 days."),
+        "<b>Trackless {plan}</b> for 12 months:\n{price} NOK excl. VAT, <b>{total} NOK incl. VAT</b>\n(the price of 10 months). The plan starts at once. The invoice arrives within two business days,\nand payment is due within 14 days. Annual invoice is for Norwegian companies only."),
     "bill.invoice.org_nr": ("Organisasjonsnummer", "Norwegian organisation number"),
     "bill.invoice.digits": ("9 siffer", "9 digits"),
     "bill.invoice.address": ("Fakturaadresse", "Billing address"),
@@ -399,7 +399,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "Confirm your e-mail address first (check your inbox)."),
     "bill.invoice.err_org": (
         "Organisasjonsnummeret ser ikke riktig ut.",
-        "The organisation number does not look right."),
+        "The organisation number does not look right. Annual invoice is for Norwegian companies only."),
     "bill.invoice.err_fields": ("Fyll inn alle feltene.", "Fill in all the fields."),
     "bill.invoice.err_throttle": (
         "For mange bestillinger akkurat nå. Prøv igjen om en time.",
@@ -418,6 +418,7 @@ TEXT: dict[str, tuple[str, str]] = {
         " Roboter telles fra {a}, så perioden har ikke tall fra før det.",
         " Robots are counted from {a}, so this period has no numbers from before that."),
     "bots.hits_from": ("treff fra roboter", "hits from robots"),
+    "bots.hits_from_one": ('treff fra roboter', 'hit from robots'),
     "bots.th_robot": ("Robot", "Robot"),
     "bots.th_type": ("Type", "Type"),
     "bots.th_hits": ("Treff", "Hits"),
@@ -436,9 +437,12 @@ TEXT: dict[str, tuple[str, str]] = {
     # ── chart ─────────────────────────────────────────────────────────────────
     "chart.locale": ("nb-NO", "en-GB"),
     "chart.visitors": (" unike besøkende ", " unique visitors "),
+    "chart.visitors_one": (' unike besøkende ', 'unique visitor'),
     "chart.views": (" visninger", " page views"),
+    "chart.views_one": (' visninger', 'page view'),
     "chart.now": ("nå", "now"),
     "chart.peak": ("topp: {n} besøkende", "peak: {n} visitors"),
+    "chart.peak_one": ('topp: {n} besøkende', 'peak: {n} visitor'),
     "chart.spark": ("topp {n} unike/dag", "peak {n} unique/day"),
     "chart.compared": (
         "Unike besøkende {period}, sammenlignet med {before}",
@@ -498,6 +502,7 @@ TEXT: dict[str, tuple[str, str]] = {
     # ── ecom ──────────────────────────────────────────────────────────────────
     "ecom.revenue": ("omsetning", "revenue"),
     "ecom.orders": ("ordrer", "orders"),
+    "ecom.orders_one": ('ordrer', 'order'),
     "ecom.aov": ("snittordre", "average order"),
     "ecom.th_method": ("Betalingsmåte", "Payment"),
     "ecom.th_orders": ("Ordrer", "Orders"),
@@ -546,7 +551,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "export.why.sub": ("abonnementet ble avsluttet", "the subscription ended"),
     "export.card_warn": (
         "Kontoen er ikke aktiv ({a} {b}). Vi sletter den og alle dataene {c}, hvis du ikke velger en plan. Last ned alt først.",
-        "The account is not active ({a} {b}). We delete it and all its data on {c} unless you choose a plan. Download everything first."),
+        "The account is not active ({a} on {b}). We will delete it and all its data on {c} unless you choose a plan. Download everything first."),
     "export.card": (
         "<div class=card id=eksport><b>Last ned alle data</b><p class=fine style=\"margin:.4rem 0 .8rem\">Alt vi har lagret om kontoen og alle nettstedene dine, som en ZIP med regnearkfiler (CSV): tidsserier, sider, kilder, land, mål, e-handel, roboter, dagstall med forseglingsbevis og de rå hendelsene som fortsatt er lagret (siste 90 dager, uten besøkskoden). En README forklarer hver fil.</p><a class=btn href=\"/app/export/konto\">Last ned alle data (ZIP)</a><p class=fine style=\"margin:.7rem 0 0\">Vil du bare ha ett nettsted, åpner du det og trykker «Last ned alle data» der.</p></div>",
         "<div class=card id=eksport><b>Download all data</b><p class=fine style=\"margin:.4rem 0 .8rem\">Everything we have stored about the account and all your sites, as a ZIP of spreadsheet files (CSV): time series, pages, sources, countries, goals, e-commerce, robots, daily totals with proof of sealing, and the raw events that are still stored (the last 90 days, without the visit code). A README explains each file.</p><a class=btn href=\"/app/export/konto\">Download all data (ZIP)</a><p class=fine style=\"margin:.7rem 0 0\">If you only want one site, open it and press “Download all data” there.</p></div>"),
@@ -614,7 +619,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "Share of visits with only one page view. Lower is better."),
     "kpi.depth_title": ("Gjennomsnittlig antall sider per besøk.", "Average number of pages per visit."),
     "kpi.visitors": ("unike besøkende", "unique visitors"),
+    "kpi.visitors_one": ('unike besøkende', 'unique visitor'),
     "kpi.visitors_summed": ("unike besøkende (summert per dag)", "unique visitors (added up per day)"),
+    "kpi.visitors_summed_one": ('unike besøkende (summert per dag)', 'unique visitor (added up per day)'),
     "kpi.visitors_title_day": (
         "Vi følger ingen på tvers av dager.",
         "Nobody is followed from one day to the next."),
@@ -622,7 +629,9 @@ TEXT: dict[str, tuple[str, str]] = {
         "Summen av unike besøkende per dag. Vi følger ingen på tvers av dager, så samme person telles én gang per dag.",
         "The unique visitors of each day added together. Nobody is followed from one day to the next, so the same person counts once per day."),
     "kpi.visits": ("besøk", "visits"),
+    "kpi.visits_one": ('besøk', 'visit'),
     "kpi.pageviews": ("sidevisninger", "page views"),
+    "kpi.pageviews_one": ('sidevisninger', 'page view'),
     "kpi.bounce": ("fluktfrekvens", "bounce rate"),
     "kpi.depth": ("sider per besøk", "pages per visit"),
     # ── mail ──────────────────────────────────────────────────────────────────
@@ -646,7 +655,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "mail.deleted.subject": ("Kontoen er slettet – Sporløs", "Your account is deleted – Trackless"),
     "mail.deleted.body": (
         "Hei,\n\nKontoen og alle data er slettet fra Sporløs: nettstedene med all statistikk, API-nøklene og alle brukerne på kontoen. Sporingskoden på nettstedene teller ikke lenger, og du kan fjerne den når det passer.\n\nSikkerhetskopiene våre slettes ikke én og én. Dataene forsvinner fra dem når kopiene roterer ut.\n\nVar det ikke du som slettet kontoen, skriv til {a}.\n\nSporløs",
-        "Hi,\n\nYour account and all data are deleted from Trackless: the sites with all their statistics, the API keys and all users of the account. The tracking code on your sites no longer counts anything, and you can remove it when it suits you.\n\nOur backups are not deleted one by one. The data disappears from them when the copies rotate out.\n\nIf it was not you who deleted the account, write to {a}.\n\nTrackless"),
+        "Hi,\n\nYour account and all data are deleted from Trackless: the sites with all their statistics, the API keys and all users of the account. The tracking code on your sites no longer counts anything, and you can remove it when it suits you.\n\nOur backups are not deleted one by one. The data disappears from them when the copies rotate out.\n\nIf you did not delete the account, write to {a}.\n\nTrackless"),
     "mail.invite.subject": ("Invitasjon til Sporløs", "Invitation to Trackless"),
     "mail.invite.body": (
         "Hei,\n\n{a} har invitert deg til {b} på Sporløs, webanalyse uten cookies.\n\nKlikk for å bli med (lenken gjelder i {c} dager og virker én gang):\n{d}/invitasjon?t={e}\n\nKjenner du ikke til dette, kan du se bort fra e-posten.\n\nSporløs",
@@ -654,19 +663,19 @@ TEXT: dict[str, tuple[str, str]] = {
     "mail.verify.subject": ("Bekreft e-posten din - Sporløs", "Confirm your e-mail - Trackless"),
     "mail.verify.body": (
         "Hei,\n\nBekreft e-postadressen din for Sporløs:\n{link}\n\nOpprettet du ikke en konto? Se bort fra denne e-posten.\n\nSporløs",
-        "Hi,\n\nConfirm your e-mail address for Trackless:\n{link}\n\nDid you not create an account? Ignore this e-mail.\n\nTrackless"),
+        "Hi,\n\nConfirm your e-mail address for Trackless:\n{link}\n\nIf you did not create an account, you can ignore this e-mail.\n\nTrackless"),
     "mail.trial.today": ("i dag", "today"),
     "mail.trial.tomorrow": ("i morgen", "tomorrow"),
     "mail.trial.in_days": ("om {n} dager", "in {n} days"),
     "mail.trial.subject": ("Prøveperioden din på Sporløs går snart ut", "Your Trackless trial ends soon"),
     "mail.trial.body": (
         "Hei,\n\nPrøveperioden din på Sporløs går ut {when}.\n\nVelg en plan, så fortsetter målingen uten avbrudd:\n{link}\n\nSpørsmål, eller trenger du litt mer tid? Bare svar på denne e-posten.\n\nSporløs",
-        "Hi,\n\nYour Trackless trial ends {when}.\n\nChoose a plan, and the measuring continues without a break:\n{link}\n\nQuestions, or do you need a little more time? Just reply to this e-mail.\n\nTrackless"),
+        "Hi,\n\nYour Trackless trial ends {when}.\n\nChoose a plan to keep measuring without a break:\n{link}\n\nQuestions, or do you need a little more time? Just reply to this e-mail.\n\nTrackless"),
     "mail.deletion.why_trial": ("prøveperioden gikk ut {date}", "the trial ran out on {date}"),
     "mail.deletion.why_sub": ("abonnementet ble avsluttet {date}", "the subscription ended on {date}"),
     "mail.deletion.subject": (
         "Kontoen din på Sporløs slettes {when}. Last ned dataene dine nå",
-        "Your Trackless account is deleted on {when}. Download your data now"),
+        "Your Trackless account will be deleted on {when}. Download your data now"),
     "mail.deletion.body": (
         "Hei,\n\nKontoen «{name}» på Sporløs er ikke lenger aktiv ({why}). Derfor blir kontoen og alle dataene i den slettet {when}.\n\nDette blir slettet:\n- alle nettstedene dine, med statistikk, dagstall, mål, trakter og søkedata\n- API-nøklene og alle brukerne på kontoen\nSikkerhetskopiene rulleres ut innen 35 dager etter det.\n\nVil du ta vare på dataene dine?\nLast ned alt som en ZIP med regnearkfiler (CSV), også de rå hendelsene som fortsatt er lagret:\n{link}\nLenken virker til kontoen slettes. Du kan også logge inn på {base}/login og trykke «Last ned alle data» på kontosiden.\n\nVil du beholde kontoen?\nVelg en plan før {when}, så slettes ingenting og målingen fortsetter:\n{base}/app\n\nDette er den eneste e-posten vi sender om slettingen. Spørsmål? Bare svar på denne e-posten.\n\nSporløs",
         "Hi,\n\nThe account “{name}” on Trackless is no longer active ({why}). The account and all data in it will therefore be deleted on {when}.\n\nThis is deleted:\n- all your sites, with statistics, daily totals, goals, funnels and search data\n- the API keys and all users of the account\nBackups rotate out within 35 days after that.\n\nDo you want to keep your data?\nDownload everything as a ZIP of spreadsheet files (CSV), including the raw events that are still stored:\n{link}\nThe link works until the account is deleted. You can also log in at {base}/login and press “Download all data” on your account page.\n\nDo you want to keep the account?\nChoose a plan before {when}, and nothing is deleted and the measuring continues:\n{base}/app\n\nThis is the only e-mail we send about the deletion. Questions? Just reply to this e-mail.\n\nTrackless"),
@@ -675,7 +684,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "Your sites are growing: you have passed your plan’s page views"),
     "mail.overage.body": (
         "Hei,\n\nGratulerer, nettstedene dine vokser! Du har passert planens {limit} visninger denne måneden ({used} så langt).\n\nAlt måles fortsatt som før, og vi kaster aldri data. Men vurder gjerne å oppgradere, så planen passer trafikken:\n{link}\n\nVil du ikke ha slike varsler? Meld deg av her:\n{unsubscribe}\n\nSporløs",
-        "Hi,\n\nCongratulations, your sites are growing! You have passed your plan’s {limit} page views this month ({used} so far).\n\nEverything is still measured as before, and we never throw data away. Do consider upgrading, so the plan fits the traffic:\n{link}\n\nDon’t want notices like this? Unsubscribe here:\n{unsubscribe}\n\nTrackless"),
+        "Hi,\n\nCongratulations, your sites are growing! You have passed your plan’s {limit} page views this month ({used} so far).\n\nEverything is still counted as before. Consider upgrading to a plan that fits your traffic:\n{link}\n\nDon’t want notices like this? Unsubscribe here:\n{unsubscribe}\n\nTrackless"),
     "mail.weekly.see": ("Se tallene: {link}", "See the numbers: {link}"),
     "mail.weekly.subject": ("Din uke på Sporløs", "Your week on Trackless"),
     "mail.weekly.body": (
@@ -690,7 +699,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "notes.too_long": ("Merknaden kan være maks {a} tegn.", "A note can be at most {a} characters."),
     "notes.delete": ("Slett merknad", "Delete note"),
     "notes.none": ("Ingen merknader i perioden.", "No notes in this period."),
-    "notes.ph": ("Hva skjedde? (f.eks. nyhetsbrev sendt)", "What happened? (e.g. newsletter sent)"),
+    "notes.ph": ("Hva skjedde? (f.eks. nyhetsbrev sendt)", "What happened?"),
     "notes.head": (
         "<h3>Merknader på tidslinjen</h3><p class=hint>Egne notater for en dag — kampanje, lansering, driftsbrudd. Vises i sammendraget og rapporten; bare du ser dem.</p>",
         "<h3>Notes on the timeline</h3><p class=hint>Your own notes for a day: a campaign, a launch, an outage. Shown in the summary and the report. Only you see them.</p>"),
@@ -772,9 +781,12 @@ TEXT: dict[str, tuple[str, str]] = {
     "report.from": ("Rapport fra Sporløs (sporlos.no)", "Report from Trackless (trackless.digital)"),
     # ── search ────────────────────────────────────────────────────────────────
     "search.clicks_google": ("klikk fra Google", "clicks from Google"),
+    "search.clicks_google_one": ('klikk fra Google', 'click from Google'),
     "search.impressions": ("visninger i søk", "search impressions"),
+    "search.impressions_one": ('visninger i søk', 'search impression'),
     "search.position": ("snittposisjon", "average position"),
     "search.ai_visits": ("besøk fra KI-assistenter", "visits from AI assistants"),
+    "search.ai_visits_one": ('besøk fra KI-assistenter', 'visit from AI assistants'),
     "search.th_query": ("Søkeord", "Term"),
     "search.th_clicks": ("Klikk", "Clicks"),
     "search.th_views": ("Visn.", "Impr."),
@@ -837,7 +849,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "<h1>Thank you for your purchase!</h1><p class=muted>You find your plan and everything about the payment on the dashboard.</p>"),
     "shell.thanks.created": (
         "<h1>Kontoen er opprettet</h1><p class=muted>Sender deg videre …</p>",
-        "<h1>Your account is created</h1><p class=muted>Taking you on …</p>"),
+        "<h1>Your account is created</h1><p class=muted>Taking you to the next step …</p>"),
     "shell.continue": ("Fortsett", "Continue"),
     "shell.thanks.title": ("Takk", "Thank you"),
     "shell.welcome": ("Velkommen", "Welcome"),
@@ -854,7 +866,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "site.anchored_of": (" forankret</span>", " anchored</span>"),
     "site.listening": (
         "Sporingsskriptet er aktivt og lytter. Siste livstegn {ago}.",
-        "The tracking script is active and listening. Last sign of life {ago}."),
+        "The tracking script is active and listening. Last signal {ago}."),
     "site.add_code": (
         "Legg inn sporingskoden nederst, så dukker tallene opp her.",
         "Add the tracking code at the bottom of this page, and the numbers show up here."),
@@ -870,7 +882,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "site.no_events": ("ingen hendelser enda", "no events yet"),
     "site.campaigns": (
         "<h3>Kampanjer (UTM)</h3><table><tr><th style='text-align:left;color:var(--muted);font-size:.85rem'>Kilde · medium · kampanje</th><th style='text-align:right;color:var(--muted);font-size:.85rem'>Unike</th><th style='text-align:right;color:var(--muted);font-size:.85rem'>Visninger</th></tr>{rows}</table>",
-        "<h3>Campaigns (UTM)</h3><table><tr><th style='text-align:left;color:var(--muted);font-size:.85rem'>Source · medium · campaign</th><th style='text-align:right;color:var(--muted);font-size:.85rem'>Unique</th><th style='text-align:right;color:var(--muted);font-size:.85rem'>Views</th></tr>{rows}</table>"),
+        "<h3>Campaigns (UTM)</h3><table class=gf><tr><th style='text-align:left;color:var(--muted);font-size:.85rem;white-space:normal'>Source · medium · campaign</th><th style='text-align:right;color:var(--muted);font-size:.85rem'>Unique</th><th style='text-align:right;color:var(--muted);font-size:.85rem'>Views</th></tr>{rows}</table>"),
     "site.title": ("Sporløs — {domain}", "{domain} — Trackless"),
     "site.csv": ("Last ned CSV (regneark{limit}):", "Download CSV (spreadsheet{limit}):"),
     "site.csv_limit": (", siste 90 dager", ", last 90 days"),
@@ -891,6 +903,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "sum.more": ("+{a} til", "+{a} more"),
     "sum.no_visits": ("Ingen besøk målt i {period}.", "No visits measured, {period}."),
     "sum.prev_views": (" Forrige periode: {a} sidevisninger.", " Previous period: {a} page views."),
+    "sum.prev_views_one": (' Forrige periode: {a} sidevisninger.', ' Previous period: {a} page view.'),
     "sum.visitors": ("Unike besøkende", "Unique visitors"),
     "sum.visitors_summed": ("Unike besøkende (summert per dag)", "Unique visitors (added up per day)"),
     "sum.pageviews": ("Sidevisninger", "Page views"),
@@ -908,6 +921,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "sum.top_page": (
         "Mest besøkte side: {path} — {views} sidevisninger",
         "Most visited page: {path}, {views} page views"),
+    "sum.top_page_one": ('Mest besøkte side: {path} — {views} sidevisninger', 'Most visited page: {path}, {views} page view'),
     "sum.of_traffic_paren": (" ({share} av trafikken)", " ({share} of the traffic)"),
     "sum.top_source": ("Største kilde: {source}", "Largest source: {source}"),
     "sum.of_views_dash": (" — {share} av sidevisningene", ", {share} of the page views"),
@@ -926,15 +940,19 @@ TEXT: dict[str, tuple[str, str]] = {
     "sum.best_seller": (
         " Mest solgte: {name} ({qty} stk, {amount}).",
         " Best seller: {name} ({qty} pcs, {amount})."),
+    "sum.best_seller_one": (' Mest solgte: {name} ({qty} stk, {amount}).', ' Best seller: {name} ({qty} pc, {amount}).'),
     "sum.google": ("Google-søk (t.o.m. i forgårs): ", "Google search (up to the day before yesterday): "),
     "sum.clicks": ("klikk", "clicks"),
+    "sum.clicks_one": ('klikk', 'click'),
     "sum.views": ("visninger", "impressions"),
+    "sum.views_one": ('visninger', 'impression'),
     "sum.position": ("; snittposisjon {pos}", ", average position {pos}"),
     "sum.dim_query": ("Søkeord", "Search term"),
     "sum.against": (" (mot {value})", " (previous period: {value})"),
     "sum.ai_visits": ("Besøk fra KI-assistenter", "Visits from AI assistants"),
     "sum.notes": ("Merknader i perioden: {notes}.", "Notes in this period: {notes}."),
     "sum.query_move": ("«{query}» {diff} klikk ({prev} → {now})", "“{query}” {diff} clicks ({prev} → {now})"),
+    "sum.query_move_one": ('«{query}» {diff} klikk ({prev} → {now})', '“{query}” {diff} click ({prev} → {now})'),
     "sum.queries": ("Søkeord: ", "Search terms: "),
     "sum.threshold": (
         "Terskel for endringer: minst {visitors} besøkende og {pct} % endring.",
@@ -951,6 +969,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "sum.dot_note": (" · prikk = merknad", " · dot = note"),
     "sum.k.best_day": ("Travleste dag", "Busiest day"),
     "sum.u.pageviews": ("sidevisninger", "page views"),
+    "sum.u.pageviews_one": ('sidevisninger', 'page view'),
     "sum.u.unique": ("unike", "unique"),
     "sum.bar_is_day": ("Hver søyle = én dag", "Each bar = one day"),
     "sum.k.top_page": ("Mest besøkte side", "Most visited page"),
@@ -965,6 +984,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "sum.orders_cap": ("Ordrer", "Orders"),
     "sum.best_seller_label": ("Mest solgte:", "Best seller:"),
     "sum.pcs": ("stk", "pcs"),
+    "sum.pcs_one": ('stk', 'pc'),
     "sum.k.revenue": ("Omsetning", "Revenue"),
     "sum.k.aov": ("Snittordre", "Average order"),
     "sum.k.ecom": ("E-handel", "E-commerce"),
@@ -972,6 +992,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "sum.google_tile": ("Google-søk", "Google search"),
     "sum.until": ("(t.o.m. i forgårs)", "(up to the day before yesterday)"),
     "sum.u.visitors": ("besøkende", "visitors"),
+    "sum.u.visitors_one": ('besøkende', 'visitor'),
     "sum.k.notes": ("Merknader i perioden", "Notes in this period"),
     "sum.dim.page": ("Side", "Page"),
     "sum.dim.source": ("Kilde", "Source"),
@@ -987,6 +1008,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "Unike besøkende per dag i perioden; toppen og merknadsdager er markert",
         "Unique visitors per day in the period. The peak and days with notes are marked"),
     "sum.day_label": ("{date}: {n} unike besøkende", "{date}: {n} unique visitors"),
+    "sum.day_label_one": ('{date}: {n} unike besøkende', '{date}: {n} unique visitor'),
     "sum.note_title": ("Merknad {date}: {text}", "Note {date}: {text}"),
     "sum.mail_head": (
         "Sporløs-sammendrag for {domain} ({period}):",
@@ -1039,7 +1061,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "users.remove": ("Fjern", "Remove"),
     "users.invited": ("Invitert · gjelder til {date}", "Invited · valid until {date}"),
     "users.revoke": ("Trekk tilbake", "Withdraw"),
-    "users.email_ph": ("kollega@firma.no", "colleague@company.com"),
+    "users.email_ph": ("kollega@firma.no", "name@company.com"),
     "users.invite": ("Inviter", "Invite"),
     "users.verify_first": (
         "<p class=fine style=\"margin:.8rem 0 0\">Bekreft e-posten din først, så kan du invitere kolleger.</p>",
@@ -1064,7 +1086,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "verify.h3": ("Verifiserbare tall", "Verifiable numbers"),
     "verify.intro": (
         "<p style=\"color:var(--muted);font-size:.85rem\">Hver dags tall får et kryptografisk segl som lagres i en offentlig blokkjede. Etter det kan ingen, heller ikke vi, endre tallene uten at det synes. Med i alle planer.</p><table class=vt><tr><th>Dag</th><th>Unike</th><th>Visn.</th><th>Segl</th><th>Status</th></tr>",
-        "<p style=\"color:var(--muted);font-size:.85rem\">Each day’s numbers get a cryptographic seal that is stored in a public blockchain. After that nobody, not even we, can change the numbers without it showing. Included in every plan.</p><table class=vt><tr><th>Day</th><th>Unique</th><th>Views</th><th>Seal</th><th>Status</th></tr>"),
+        "<p style=\"color:var(--muted);font-size:.85rem\">Each day’s numbers get a cryptographic seal that is stored in a public blockchain. After that, nobody can change the numbers without it showing, not even us. Included in every plan.</p><table class=vt><tr><th>Day</th><th>Unique</th><th>Views</th><th>Seal</th><th>Status</th></tr>"),
     "verify.empty": (
         "ingen forseglede dager enda — første segl lages i natt",
         "no sealed days yet. The first seal is made tonight"),
