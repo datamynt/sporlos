@@ -46,6 +46,9 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from app import api, assist, blogg, botcount, burst, dpa, icons, innlogg, insights, mailer, notify, pricing, store, summary, vipps
+from app import brand as brands
+from app import i18n
+from app import landing as trackless_landing
 from app import export as data_export
 from app.auth import check_token, hash_password, verify_password
 from app.datacenter import datacenter_asn, datacenter_name
@@ -456,41 +459,41 @@ def hero_stats(request):
     return JSONResponse(payload, headers={"cache-control": "public, max-age=60"})
 
 
-# Strukturert data (JSON-LD) for Google: hva Sporløs ER + prisspenn.
-_LD_LANDING = (
-    '<script type="application/ld+json">'
-    + json.dumps(
-        {
-            "@context": "https://schema.org",
-            "@graph": [
-                {
-                    "@type": "Organization",
-                    "name": "Datamynt AS",
-                    "url": "https://datamynt.no",
-                    "logo": "https://sporlos.no/static/brand/app-ikon.png",
-                },
-                {
-                    "@type": "SoftwareApplication",
-                    "name": "Sporløs",
-                    "url": "https://sporlos.no",
-                    "applicationCategory": "BusinessApplication",
-                    "operatingSystem": "Web",
-                    "description": "Cookieløs, samtykkefri webanalyse bygget i Norge — "
-                    "uten cookie-banner, uten IP-lagring, med data i Norge.",
-                    "offers": {
-                        "@type": "AggregateOffer",
-                        "priceCurrency": "NOK",
-                        "lowPrice": "99",
-                        "highPrice": "599",
-                        "offerCount": "3",
+# Strukturert data (JSON-LD) for Google: hva produktet ER + prisspenn.
+def _ld_landing(brand) -> str:
+    return (
+        '<script type="application/ld+json">'
+        + json.dumps(
+            {
+                "@context": "https://schema.org",
+                "@graph": [
+                    {
+                        "@type": "Organization",
+                        "name": "Datamynt AS",
+                        "url": "https://datamynt.no",
+                        "logo": f"https://{brand.domain}/static/brand/app-ikon.png",
                     },
-                },
-            ],
-        },
-        ensure_ascii=False,
+                    {
+                        "@type": "SoftwareApplication",
+                        "name": brand.name,
+                        "url": f"https://{brand.domain}",
+                        "applicationCategory": "BusinessApplication",
+                        "operatingSystem": "Web",
+                        "description": i18n.t(brand.lang, "meta.ld_description"),
+                        "offers": {
+                            "@type": "AggregateOffer",
+                            "priceCurrency": "NOK",
+                            "lowPrice": "99",
+                            "highPrice": "599",
+                            "offerCount": "3",
+                        },
+                    },
+                ],
+            },
+            ensure_ascii=False,
+        )
+        + "</script>"
     )
-    + "</script>"
-)
 
 # Spørsmålssiden: HTML og FAQPage-JSON-LD genereres fra SAMME liste — alltid i sync.
 # Svarene er ærlige (GA-lovlighet er nyansert, ikke «forbudt») — det er SEO-vinkelen vår.
@@ -1037,12 +1040,20 @@ _FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
 
 # Ordmerket: aksent-disk m/ strek i flatens farge — --mark-gap følger
 # konteksten (papir i nav, blekk i mørk footer = utstanset-effekt).
-_WORDMARK = (
-    '<a class=brand href="/"><svg viewBox="0 0 64 64" aria-hidden=true>'
+_MARK_SVG = (
+    '<svg viewBox="0 0 64 64" aria-hidden=true>'
     '<circle cx="32" cy="32" r="26" fill="currentColor"/>'
     '<line x1="16" y1="52" x2="48" y2="12" stroke="var(--mark-gap,var(--bg))" stroke-width="8" stroke-linecap="round"/>'
-    "</svg>sporløs</a>"
+    "</svg>"
 )
+
+
+def _wordmark(brand) -> str:
+    """The shared logo lockup: the slashed-disk mark + the brand's lowercase name."""
+    return f'<a class=brand href="/">{_MARK_SVG}{brand.name.lower()}</a>'
+
+
+_WORDMARK = _wordmark(brands.SPORLOS)
 
 # Bump when the icon files change: they are cached for a week, so browsers that
 # fetched the short-lived kit mark (28.09.2026) would keep showing it otherwise.
@@ -1111,14 +1122,23 @@ transition:background .15s,transform .15s,box-shadow .15s}
 """ + _DARK_CSS
 
 # Sporløs måler sporlos.no med Sporløs — definert ÉN gang, brukt i alle templates.
-_SELF_SNIPPET = (
-    '<script defer data-site="6LIACtOSP-S7" data-api="https://sporlos.no/api/event" '
-    'src="https://sporlos.no/sporlos.js"></script>'
-)
-# Assistenten rir på samme injeksjonspunkt — vises kun når LLM-nøkkel er satt.
-# ?v= buster 1t-cachen ved widget-endringer — bump ved endring i assist/widget.js.
-if assist.configured():
-    _SELF_SNIPPET += '<script defer src="/assist.js?v=3"></script>'
+def _self_snippet(brand) -> str:
+    """The product measuring its own front, one site id per brand so the numbers never mix.
+    Trackless has none until TRACKLESS_SITE_ID is set, and no assistant: it only speaks Norwegian."""
+    if brand is not brands.SPORLOS:
+        pid = os.environ.get("TRACKLESS_SITE_ID", "").strip()
+        return (f'<script defer data-site="{escape(pid)}" data-api="https://{brand.domain}/api/event" '
+                f'src="https://{brand.domain}/sporlos.js"></script>') if pid else ""
+    s = (f'<script defer data-site="6LIACtOSP-S7" data-api="https://{brand.domain}/api/event" '
+         f'src="https://{brand.domain}/sporlos.js"></script>')
+    # Assistenten rir på samme injeksjonspunkt — vises kun når LLM-nøkkel er satt.
+    # ?v= buster 1t-cachen ved widget-endringer — bump ved endring i assist/widget.js.
+    if assist.configured():
+        s += '<script defer src="/assist.js?v=3"></script>'
+    return s
+
+
+_SELF_SNIPPET = _self_snippet(brands.SPORLOS)
 
 # ONE frame for every page, public and logged-in: the header, the content and the footer
 # all sit inside .wrap, so the logo and the nav links never move when you navigate.
@@ -1196,33 +1216,52 @@ margin-top:2.6rem;padding-top:1.3rem;border-top:1px solid rgba(255,255,255,.13);
 # Theme toggle (logged-in header). Inline SVG instead of a "◐" glyph: the glyph's size and
 # baseline depend on which font the system falls back to. The label is visually hidden on
 # desktop and shown in the phone menu.
-_THEME_BTN = (
-    '<button type=button class=tema onclick="byttTema()" title="Bytt lyst/mørkt">'
-    '<svg viewBox="0 0 16 16" aria-hidden=true><circle cx=8 cy=8 r=6.25 fill=none '
-    'stroke=currentColor stroke-width=1.5 /><path d="M8 1.75a6.25 6.25 0 0 0 0 12.5z" '
-    'fill=currentColor /></svg><span class=tl>Bytt tema</span></button>'
-)
+def _theme_btn(brand) -> str:
+    lang = brand.lang
+    return (
+        f'<button type=button class=tema onclick="byttTema()" title="{i18n.t(lang, "theme.toggle_title")}">'
+        '<svg viewBox="0 0 16 16" aria-hidden=true><circle cx=8 cy=8 r=6.25 fill=none '
+        'stroke=currentColor stroke-width=1.5 /><path d="M8 1.75a6.25 6.25 0 0 0 0 12.5z" '
+        f'fill=currentColor /></svg><span class=tl>{i18n.t(lang, "theme.toggle_label")}</span></button>'
+    )
+
+
+_THEME_BTN = _theme_btn(brands.SPORLOS)
 
 _MENU_ICON = (
     '<svg viewBox="0 0 20 20" aria-hidden=true fill=none stroke=currentColor stroke-width=1.8 '
     'stroke-linecap=round><path d="M3 6h14M3 10h14M3 14h14" /></svg>'
 )
 
-# Public links in the logged-out header. The last, primary action is rendered as a button.
-_NAV_PUBLIC_LINKS = (
-    ("/demo", "Demo"),
-    ("/#priser", "Priser"),
-    ("/google-analytics-alternativ", "Mot Google Analytics"),
-    ("/blogg", "Blogg"),
-    ("/login", "Logg inn"),
-)
+
+def _nav_public_links(lang: str) -> tuple[tuple[str, str], ...]:
+    """Public links in the logged-out header. The last, primary action is rendered as a button.
+    The English header links only to what exists in English (plus the login)."""
+    if lang == "en":
+        return (
+            ("/#product", i18n.t(lang, "nav.product")),
+            ("/#privacy", i18n.t(lang, "nav.privacy")),
+            ("/#pricing", i18n.t(lang, "nav.pricing")),
+            ("/login", i18n.t(lang, "nav.login")),
+        )
+    return (
+        ("/demo", i18n.t(lang, "nav.demo")),
+        ("/#priser", i18n.t(lang, "nav.pricing")),
+        ("/google-analytics-alternativ", i18n.t(lang, "nav.vs_ga")),
+        ("/blogg", i18n.t(lang, "nav.blog")),
+        ("/login", i18n.t(lang, "nav.login")),
+    )
 
 
-def _logout_link() -> str:
+_NAV_PUBLIC_LINKS = _nav_public_links("no")
+
+
+def _logout_link(brand=brands.SPORLOS) -> str:
     """The logout control of the shared header. /logout only logs out on POST (a GET shows a
     button), so this is a one-button form; `form.logout` is display:contents and the button
     is styled like the other `.nl` links."""
-    return '<form class=logout method=post action="/logout"><button class=nl>Logg ut</button></form>'
+    label = i18n.t(brand.lang, "nav.logout")
+    return f'<form class=logout method=post action="/logout"><button class=nl>{label}</button></form>'
 
 
 def _nav_link(href: str, label: str, path: str) -> str:
@@ -1234,23 +1273,28 @@ def _site_nav(request=None) -> str:
     """The ONE header for every page. Logged-out and logged-in variants share the same
     geometry: logo on the left, actions right-aligned, fixed height, same frame (.wrap).
     On a phone everything but the primary action moves into a menu panel (no JavaScript)."""
+    brand = brands.brand_for(request) if request is not None else brands.SPORLOS
+    lang = brand.lang
     path = request.url.path if request is not None else ""
     if request is not None and request.query_params.get("site"):
         path = ""  # a single site's dashboard is below the sites list, not the list itself
     if request is not None and _user(request):
         right = (
-            _nav_link("/app", "Mine nettsteder", path)
-            + f"<div class=navmenu>{_logout_link()}{_THEME_BTN}</div>"
+            _nav_link("/app", i18n.t(lang, "nav.my_sites"), path)
+            + f"<div class=navmenu>{_logout_link(brand)}{_theme_btn(brand)}</div>"
         )
     else:
         right = (
             "<div class=navmenu>"
-            + "".join(_nav_link(h, label, path) for h, label in _NAV_PUBLIC_LINKS)
-            + '</div><a class="btn btn-accent" href="/signup">Prøv gratis</a>'
+            + "".join(_nav_link(h, label, path) for h, label in _nav_public_links(lang))
+            + f'</div><a class="btn btn-accent" href="/signup">{i18n.t(lang, "nav.try_free")}</a>'
         )
+    # Trackless uses a wider frame. It is set here, in the one component every page shares, so
+    # the logo and links stay put when you move from the landing page to e.g. the login page.
+    frame = "<style>.wrap{max-width:1160px}</style>" if brand is brands.TRACKLESS else ""
     return (
-        "<nav class=site aria-label=Hovedmeny>" + _WORDMARK
-        + '<input type=checkbox id=navtoggle class=navtoggle aria-label=Meny>'
+        frame + f"""<nav class=site aria-label="{i18n.t(lang, 'nav.aria')}">""" + _wordmark(brand)
+        + f'<input type=checkbox id=navtoggle class=navtoggle aria-label="{i18n.t(lang, "nav.menu")}">'
         + f"<div class=navr>{right}</div>"
         + f'<label class=navbtn for=navtoggle aria-hidden=true>{_MENU_ICON}</label></nav>'
     )
@@ -1258,37 +1302,50 @@ def _site_nav(request=None) -> str:
 
 # Same structure as heltenig.no's footer, the fleet's reference: brand + who is
 # behind it, link columns, legal line. Every link here is a page that exists.
-_SITE_FOOTER = (
-    "<footer class=site><div class=wrap><div class=foot-top>"
-    "<div class=foot-brand>" + _WORDMARK +
-    "<p>Webanalyse uten cookies og uten samtykkebanner. Bygget og driftet i Norge.</p>"
-    '<p class=foot-company><span>En tjeneste fra</span>'
-    '<a href="https://datamynt.no" rel=noopener>Datamynt AS</a><br>'
-    "Org.nr: 936 017 207<br>Maridalsveien 163, 0461 Oslo</p></div>"
-    "<div><h3>Produkt</h3>"
-    '<a class=foot-link href="/demo">Demo</a>'
-    '<a class=foot-link href="/#priser">Priser</a>'
-    '<a class=foot-link href="/google-analytics-alternativ">Sporløs mot Google Analytics</a>'
-    '<a class=foot-link href="/integrasjoner">Integrasjoner</a>'
-    '<a class=foot-link href="/utviklere">API for utviklere</a></div>'
-    "<div><h3>Ressurser</h3>"
-    '<a class=foot-link href="/sporsmal">Spørsmål og svar</a>'
-    '<a class=foot-link href="/blogg">Blogg</a>'
-    '<a class=foot-link href="https://status.sporlos.no" rel=noopener>Driftsstatus ↗</a>'
-    '<a class=foot-link href="https://github.com/datamynt/sporlos" rel=noopener>Åpen kildekode ↗</a></div>'
-    "<div class=foot-duo><div><h3>Kontakt</h3>"
-    '<a class=foot-link href="mailto:post@sporlos.no">post@sporlos.no</a>'
-    '<a class=foot-link href="https://datamynt.no" rel=noopener>datamynt.no</a></div>'
-    "<div><h3>Juridisk</h3>"
-    '<a class=foot-link href="/personvern">Personvern</a>'
-    '<a class=foot-link href="/vilkar">Salgsbetingelser</a>'
-    '<a class=foot-link href="/databehandleravtale">Databehandleravtale</a></div></div>'
-    "</div><div class=foot-bottom>"
-    f"<span>© {date.today().year} Sporløs – en tjeneste fra Datamynt AS (org.nr 936 017 207)</span>"
-    '<a class=foot-dm href="https://datamynt.no" rel=noopener aria-label="En del av Datamynt">'
-    'En del av <img src="/static/datamynt-logo.svg" alt="Datamynt" height="20"></a>'
-    "</div></div></footer>"
-)
+def _site_footer(brand) -> str:
+    lang = brand.lang
+    T = lambda k, **kw: i18n.t(lang, k, **kw)  # noqa: E731
+
+    def links(*pairs) -> str:
+        return "".join(f'<a class=foot-link href="{h}">{T(k)}</a>' for h, k in pairs)
+
+    if lang == "en":  # only pages that exist in English; the legal pages say that they do not
+        product = links(("/#product", "nav.product"), ("/#privacy", "nav.privacy"), ("/#pricing", "footer.link.pricing"))
+        reading = ""
+    else:
+        product = links(("/demo", "footer.link.demo"), ("/#priser", "footer.link.pricing"),
+                        ("/google-analytics-alternativ", "footer.link.vs_ga"),
+                        ("/integrasjoner", "footer.link.integrations"), ("/utviklere", "footer.link.api"))
+        reading = links(("/sporsmal", "footer.link.faq"), ("/blogg", "footer.link.blog"))
+    return (
+        "<footer class=site><div class=wrap><div class=foot-top>"
+        "<div class=foot-brand>" + _wordmark(brand) +
+        f"<p>{T('footer.tagline')}</p>"
+        f'<p class=foot-company><span>{T("footer.service_from")}</span>'
+        '<a href="https://datamynt.no" rel=noopener>Datamynt AS</a><br>'
+        f"{T('footer.org_line')}</p></div>"
+        f"<div><h3>{T('footer.product')}</h3>"
+        f"{product}</div>"
+        f"<div><h3>{T('footer.resources')}</h3>"
+        f"{reading}"
+        f'<a class=foot-link href="https://status.sporlos.no" rel=noopener>{T("footer.link.status")}</a>'
+        f'<a class=foot-link href="https://github.com/datamynt/sporlos" rel=noopener>{T("footer.link.source")}</a></div>'
+        f"<div class=foot-duo><div><h3>{T('footer.contact')}</h3>"
+        f'<a class=foot-link href="mailto:{brand.contact_email}">{brand.contact_email}</a>'
+        '<a class=foot-link href="https://datamynt.no" rel=noopener>datamynt.no</a></div>'
+        f"<div><h3>{T('footer.legal')}</h3>"
+        f'<a class=foot-link href="/personvern">{T("footer.link.privacy")}</a>'
+        f'<a class=foot-link href="/vilkar">{T("footer.link.terms")}</a>'
+        f'<a class=foot-link href="/databehandleravtale">{T("footer.link.dpa")}</a></div></div>'
+        "</div><div class=foot-bottom>"
+        f"<span>{T('footer.copyright', year=date.today().year)}</span>"
+        f'<a class=foot-dm href="https://datamynt.no" rel=noopener aria-label="{T("footer.part_of_aria")}">'
+        f'{T("footer.part_of")} <img src="/static/datamynt-logo.svg" alt="Datamynt" height="20"></a>'
+        "</div></div></footer>"
+    )
+
+
+_SITE_FOOTER = _site_footer(brands.SPORLOS)
 
 
 async def favicon(request):
@@ -1340,65 +1397,66 @@ async def og_image(request):
 # NB: attributt-verdier MÅ stå i anførselstegn — gyldig HTML5 uten, men LinkedIns
 # parser hopper over uquotede property=og:* og viser ingen thumbnail (verifisert
 # via Post Inspector 2026-06-12).
-_OG_META = (
-    '<meta property="og:image" content="https://sporlos.no/static/og.png?v=blekk2">'
-    '<meta property="og:image:width" content="1200">'
-    '<meta property="og:image:height" content="630">'
-    '<meta property="og:image:type" content="image/png">'
-    '<meta name="twitter:card" content="summary_large_image">'
-)
-
-
-def _price_card(plan: str, what: str, hl: bool = False) -> str:
-    ore = pricing.PLAN_ORE[plan]
-    cls = "plan hl reveal" if hl else "plan reveal"
-    btn = "velg velg-hl" if hl else "velg"
+def _og_meta(brand) -> str:
+    og = "og.png?v=blekk2" if brand is brands.SPORLOS else "og-trackless.png?v=snow1"
     return (
-        f'    <div class="{cls}"><b>{pricing.PLAN_NAMES[plan]}</b>'
-        f"<span class=pris>{pricing.kr(ore)} kr<small>/mnd</small></span>"
-        f"<small class=mva>{pricing.kr(pricing.incl(ore))} kr inkl. mva</small>\n"
-        f"      <small class=hva>{what}</small>\n"
-        f'      <a class="{btn}" href="/signup?plan={plan}">Velg {pricing.PLAN_NAMES[plan]}</a></div>\n'
+        f'<meta property="og:image" content="https://{brand.domain}/static/{og}">'
+        '<meta property="og:image:width" content="1200">'
+        '<meta property="og:image:height" content="630">'
+        '<meta property="og:image:type" content="image/png">'
+        '<meta name="twitter:card" content="summary_large_image">'
     )
 
 
-_PRICE_CARDS = (
-    "  <div class=plans>\n"
-    + _price_card("liten", "10 000 visninger<br>1 nettsted")
-    + _price_card("vekst", "100 000 visninger<br>10 nettsteder", hl=True)
-    + _price_card("pro", "1 mill. visninger<br>15 nettsteder")
-    + '    <div class="plan reveal"><b>Byrå</b>'
-    + f"<span class=pris>fra {pricing.kr(pricing.BYRA_FROM_ORE)} kr<small>/mnd</small></span>"
-    + f"<small class=mva>{pricing.kr(pricing.incl(pricing.BYRA_FROM_ORE))} kr inkl. mva</small>\n"
-    + f"      <small class=hva>fra {pricing.BYRA_FROM_SITES} nettsteder<br>pris etter avtale</small>\n"
-    + '      <a class=velg href="mailto:post@sporlos.no?subject=Byr%C3%A5-avtale">Ta kontakt</a></div>\n'
-    + "  </div>\n"
-    + '  <p class="fine reveal" style="margin:0">Alle planer har alle funksjoner, også forseglede, '
-    + "verifiserbare tall. Planene skiller seg bare på antall sidevisninger og nettsteder.</p>"
-)
+_OG_META = _og_meta(brands.SPORLOS)
 
 
-async def landing(request):
-    """Offentlig landingsside (§3-15-budskapet)."""
-    return HTMLResponse(
-        """<!doctype html><html lang="no"><head><meta charset="utf-8">
-<title>Sporløs — webanalyse uten cookie-banner</title>
-<meta name=viewport content="width=device-width, initial-scale=1">
-<meta name="description" content="Webanalyse uten cookies og uten samtykkebanner. Bygget og driftet i Norge.">
-<link rel="canonical" href="https://sporlos.no/">
-<meta property="og:title" content="Sporløs — webanalyse uten cookie-banner">
-<meta property="og:description" content="Webanalyse uten cookies og uten samtykkebanner. Bygget og driftet i Norge.">
-<meta property="og:type" content="website">
-<meta property="og:url" content="https://sporlos.no/">
-<meta property="og:locale" content="nb_NO">
-"""
-        + _BRAND_HEAD
-        + _OG_META
-        + _LD_LANDING
-        + "<style>"
-        + _BRAND_CSS
-        + _CHROME_CSS
-        + """
+def _price_card(plan: str, what: str, hl: bool = False, lang: str = "no") -> str:
+    ore = pricing.PLAN_ORE[plan]
+    cls = "plan hl reveal" if hl else "plan reveal"
+    btn = "velg velg-hl" if hl else "velg"
+    name = i18n.t(lang, f"landing.plan.{plan}")
+    cur = i18n.t(lang, "landing.plan.currency")
+    per = i18n.t(lang, "landing.plan.per_month")
+    vat = i18n.t(lang, "landing.plan.incl_vat")
+    return (
+        f'    <div class="{cls}"><b>{name}</b>'
+        f"<span class=pris>{pricing.kr(ore)} {cur}<small>{per}</small></span>"
+        f"<small class=mva>{pricing.kr(pricing.incl(ore))}{vat}</small>\n"
+        f"      <small class=hva>{what}</small>\n"
+        f'      <a class="{btn}" href="/signup?plan={plan}">{i18n.t(lang, "landing.plan.choose", name=name)}</a></div>\n'
+    )
+
+
+def _price_cards(brand) -> str:
+    from urllib.parse import quote
+    lang = brand.lang
+    cur = i18n.t(lang, "landing.plan.currency")
+    per = i18n.t(lang, "landing.plan.per_month")
+    vat = i18n.t(lang, "landing.plan.incl_vat")
+    subject = quote(i18n.t(lang, "landing.plan.contact_subject"), safe="")
+    return (
+        "  <div class=plans>\n"
+        + _price_card("liten", i18n.t(lang, "landing.plan.liten_what"), lang=lang)
+        + _price_card("vekst", i18n.t(lang, "landing.plan.vekst_what"), hl=True, lang=lang)
+        + _price_card("pro", i18n.t(lang, "landing.plan.pro_what"), lang=lang)
+        + f'    <div class="plan reveal"><b>{i18n.t(lang, "landing.plan.byra")}</b>'
+        + f"<span class=pris>{i18n.t(lang, 'landing.plan.from')}"
+          f"{pricing.kr(pricing.BYRA_FROM_ORE)} {cur}<small>{per}</small></span>"
+        + f"<small class=mva>{pricing.kr(pricing.incl(pricing.BYRA_FROM_ORE))}{vat}</small>\n"
+        + f"      <small class=hva>{i18n.t(lang, 'landing.plan.byra_what')}</small>\n"
+        + f'      <a class=velg href="mailto:{brand.contact_email}?subject={subject}">'
+          f'{i18n.t(lang, "landing.plan.contact")}</a></div>\n'
+        + "  </div>\n"
+        + f'  <p class="fine reveal" style="margin:0">{i18n.t(lang, "landing.price.fine")}</p>'
+    )
+
+
+_PRICE_CARDS = _price_cards(brands.SPORLOS)
+
+
+_LANDING_CSS = """
+
 body{background:radial-gradient(1100px 480px at 78% -120px,rgba(47,111,237,.08),transparent 70%),var(--bg)}
 header.hero{display:grid;grid-template-columns:1.15fr .85fr;gap:2.6rem;align-items:center;
 padding:3.5rem 0 1.4rem}
@@ -1480,120 +1538,9 @@ border:1px solid var(--line);color:var(--ink);text-decoration:none;font-size:.9r
 .plan .velg:hover{border-color:var(--accent);color:var(--accent-deep)}
 .plan .velg-hl{background:var(--accent-fill);border-color:var(--accent-fill);color:#fff}
 .plan .velg-hl:hover{background:var(--accent-fill-h);border-color:var(--accent-fill-h);color:#fff}
-</style>
 """
-        + _SELF_SNIPPET
-        + "</head><body>"  # eksplisitt head/body — LinkedIn-parseren er pirkete
-        + """<div class=wrap>
-"""
-        + _site_nav(request)
-        + """
-<header class=hero>
-<div>
-  <span class="tag inn1">Norsk · cookieløs · samtykkefri</span>
-  <h1 class=inn2>Webanalyse uten cookie&#8209;banner.</h1>
-  <p class="lede inn3">Sporløs måler nettstedet ditt uten cookies og uten å lagre IP-adresser.
-  Tallene i boksen er ekte: sporlos.no, målt med Sporløs.</p>
-  <div class="hero-ctas inn3">
-    <a class=btn href="/signup">Prøv gratis i 30 dager</a>
-    <a href="/google-analytics-alternativ" style="font-size:.95rem">Sammenlign med Google Analytics →</a>
-  </div>
-  <p class="fine inn3">Uten kort · åpen kildekode</p>
-</div>
-<div class="live inn3" aria-label="Sporløs-tall for sporlos.no">
-  <div class=live-top><b>sporlos.no</b><span class=na><i class=livedot></i><span id=lper>&nbsp;</span></span></div>
-  <div class=live-kpis>
-    <div title="Summen av unike besøkende per dag. Vi følger ingen på tvers av dager."><b id=lv>&nbsp;</b><span>unike besøkende</span></div>
-    <div><b id=lb>&nbsp;</b><span id=lblab>fluktfrekvens</span></div>
-  </div>
-  <svg id=lspark viewBox="0 0 340 70" preserveAspectRatio="none" aria-hidden=true></svg>
-  <div class=demo-axis><span id=lfrom></span><span>i dag</span></div>
-  <p class=fine style="margin:.2rem 0 0;text-align:right"><a href="/demo">Hele dashbordet →</a></p>
-</div>
-</header>
 
-<section>
-  <span class="tag kicker reveal">Hvorfor</span>
-  <h2 class=reveal>Hvorfor slipper du banner?</h2>
-  <div class="lov reveal">
-  <div>
-  <p style="color:var(--muted);max-width:40ch;margin:.2rem 0 1.1rem">Samtykkekravet utløses av det
-  som skjer på besøkerens enhet. Sporløs rører den aldri.</p>
-  <ul class=aldri>
-    <li><svg width=17 height=17 viewBox="0 0 64 64"><circle cx=32 cy=32 r=26 fill="var(--accent)"/><line x1=16 y1=52 x2=48 y2=12 stroke="var(--card)" stroke-width=8 stroke-linecap=round/></svg>Setter aldri cookies eller lagrer noe i nettleseren</li>
-    <li><svg width=17 height=17 viewBox="0 0 64 64"><circle cx=32 cy=32 r=26 fill="var(--accent)"/><line x1=16 y1=52 x2=48 y2=12 stroke="var(--card)" stroke-width=8 stroke-linecap=round/></svg>Lagrer aldri IP-adresser. IP-en brukes bare til en hash med et salt som byttes hver natt</li>
-    <li><svg width=17 height=17 viewBox="0 0 64 64"><circle cx=32 cy=32 r=26 fill="var(--accent)"/><line x1=16 y1=52 x2=48 y2=12 stroke="var(--card)" stroke-width=8 stroke-linecap=round/></svg>Ingen fingeravtrykk. Ingen kobling på tvers av dager eller nettsteder</li>
-  </ul>
-  </div>
-  <div class=ark>
-    <div class=arkhode><span>Ekomloven · § 3-15</span><span>i kraft 2025</span></div>
-    <p class=sitat>Samtykke kreves for å <mark>lagre eller lese</mark> opplysninger i brukerens
-    kommunikasjonsutstyr.</p>
-    <p class=fri>Fri gjengivelse — les hele bestemmelsen på lovdata.no</p>
-    <div class=dom>
-      <svg width=26 height=26 viewBox="0 0 64 64" style="flex:none"><circle cx=32 cy=32 r=26 fill="var(--accent)"/><line x1=16 y1=52 x2=48 y2=12 stroke="var(--card)" stroke-width=8 stroke-linecap=round/></svg>
-      <div>Sporløs gjør ingen av delene.<small>Da gjelder ikke samtykkekravet i ekomloven.</small></div>
-    </div>
-  </div>
-  </div>
-</section>
-
-<section>
-  <span class="tag kicker reveal">Funksjoner</span>
-  <h2 class=reveal>Dette får du</h2>
-  <div class=cards>
-    <div class="card reveal"><h3>Hele bildet, ikke et utvalg</h3><p>Uten banner måler du også dem som ville
-    trykket «avvis». Bare de som har slått på Do Not Track eller Global Privacy Control, telles ikke.
-    Tallene blir mer riktige enn med GA, ikke mindre.</p></div>
-    <div class="card reveal"><h3>Mål, trakter og kampanjer</h3><p>Egne hendelser, konverteringsrate,
-    trakter med frafall per steg og UTM-kampanjer.</p></div>
-    <div class="card reveal"><h3>Data i Norge</h3><p>Driftet på vår egen server i Oslo.
-    Sporingsskriptet er
-    <a href="https://github.com/datamynt/sporlos-tracker">åpen kildekode</a>, så du kan sjekke selv.</p></div>
-    <div class="card reveal"><h3>Lite skript</h3><p>Sporingsskriptet er rundt 1 kB komprimert, omtrent en
-    nittidel av Google Analytics.</p></div>
-    <div class="card reveal"><h3>Inngang, utgang og stier</h3><p>Hvor folk lander, hvor de forlater nettstedet
-    og hvordan de beveger seg. Bare summer, aldri enkeltpersoner.</p></div>
-    <div class="card reveal"><h3>Verifiserbare tall</h3><p>Dagstallene forsegles i en uavhengig offentlig
-    logg, så de ikke kan endres i ettertid. Med i alle planer.</p></div>
-  </div>
-</section>
-
-<section id=installasjon>
-  <span class="tag kicker reveal">Installasjon</span>
-  <h2 class=reveal>Én linje, ferdig</h2>
-  <p class="muted reveal" style="margin:0 0 1.1rem;max-width:42em">Lim inn før
-  <code>&lt;/head&gt;</code>. Det er hele installasjonen. Ingen cookies å konfigurere,
-  ingen banner å sette opp. Du får din egen nettsted-ID når du registrerer deg.</p>
-  <pre class="kode reveal"><code>"""
-        + escape(_SNIPPET_TPL)
-        + """</code></pre>
-  <p class="fine reveal" style="margin-top:.8rem">Bruker du WordPress, Shopify, Wix eller lignende?
-  <a href="/integrasjoner">Se veiledningene →</a></p>
-</section>
-
-<section id=priser>
-  <span class="tag kicker reveal">Priser</span>
-  <h2 class=reveal>Forutsigbare priser</h2>
-  <p class=muted style="margin:0">Prisen styres av antall sidevisninger per måned. Priser eks. mva,
-  med totalpris inkl. mva under. Bedrifter kan betale årlig mot faktura og få to måneder gratis.</p>
-""" + _PRICE_CARDS + """
-  <div class="loft reveal">
-    <svg width=44 height=44 viewBox="0 0 64 64"><circle cx=32 cy=32 r=26 fill="var(--accent)"/><line x1=16 y1=52 x2=48 y2=12 stroke="var(--bg)" stroke-width=8 stroke-linecap=round/></svg>
-    <div>
-      <b>Vi slutter aldri å måle, og du får aldri en overraskelsesregning.</b>
-      <small>Over grensen? Du får et varsel og velger selv om du vil oppgradere.</small>
-    </div>
-  </div>
-  <p class=fine>Uten kort. Vil du drifte selv? Sporløs er
-  <a href="https://github.com/datamynt/sporlos">åpen kildekode (AGPL)</a> og kan kjøres på egen server.
-  Store virksomheter og kommuner: <a href="mailto:post@sporlos.no">ta kontakt</a>.</p>
-  <a class=btn href="/signup" style="margin-top:.8rem">Prøv gratis i 30 dager</a>
-  <p class=fine style="margin-top:.7rem"><a href="/login">Har du konto? Logg inn</a></p>
-</section>
-
-</div>
-<script>
+_LANDING_JS = """<script>
 (function () {
   var lv = document.getElementById('lv');
   if (!lv) return;
@@ -1601,13 +1548,13 @@ border:1px solid var(--line);color:var(--ink);text-decoration:none;font-size:.9r
   function last(d) {
     lv.textContent = fmt(d.visitors || 0);
     // Serveren velger vindu (7 el. 30 dager) etter trafikkmengde — etikettene følger med.
-    document.getElementById('lper').textContent = 'siste ' + (d.period || 7) + ' dager';
+    document.getElementById('lper').textContent = '@@LAST_PREFIX@@' + (d.period || 7) + '@@LAST_SUFFIX@@';
     if (d.pageviews != null) {
       document.getElementById('lb').textContent = fmt(d.pageviews);
-      document.getElementById('lblab').textContent = 'sidevisninger';
+      document.getElementById('lblab').textContent = '@@PAGEVIEWS@@';
     } else {
       document.getElementById('lb').textContent = (d.bounce || 0) + '\\u00a0%';
-      document.getElementById('lblab').textContent = 'fluktfrekvens';
+      document.getElementById('lblab').textContent = '@@BOUNCE@@';
     }
     document.getElementById('lfrom').textContent = d.from || '';
     var s = d.spark || [];
@@ -1647,11 +1594,143 @@ border:1px solid var(--line);color:var(--ink);text-decoration:none;font-size:.9r
   }, { rootMargin: '0px 0px -8% 0px' });
   document.querySelectorAll('.reveal').forEach(function (el) { io.observe(el); });
 })();
-</script>
+</script>"""
+
+
+async def landing(request):
+    """Offentlig landingsside (§3-15-budskapet), per brand (se app/brand.py)."""
+    brand = brands.brand_for(request)
+    lang = brand.lang
+
+    def T(k: str, **kw) -> str:
+        return i18n.t(lang, k, **kw)
+
+    base = f"https://{brand.domain}"
+    snow = brand is brands.TRACKLESS
+    js = "" if snow else (_LANDING_JS.replace("@@LAST_PREFIX@@", T("landing.live.last_prefix"))
+          .replace("@@LAST_SUFFIX@@", T("landing.live.last_suffix"))
+          .replace("@@PAGEVIEWS@@", T("landing.live.pageviews"))
+          .replace("@@BOUNCE@@", T("landing.live.bounce")))
+    return HTMLResponse(
+        f"""<!doctype html><html lang="{lang}"><head><meta charset="utf-8">
+<title>{escape(T("meta.title"))}</title>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<meta name="description" content="{escape(T("meta.description"))}">
+<link rel="canonical" href="{base}/">
+<meta property="og:title" content="{escape(T("meta.title"))}">
+<meta property="og:description" content="{escape(T("meta.description"))}">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{base}/">
+<meta property="og:locale" content="{brand.og_locale}">
 """
-        + _SITE_FOOTER
-        + "</body></html>"
+        + _BRAND_HEAD
+        + _og_meta(brand)
+        + _ld_landing(brand)
+        + "<style>"
+        + _BRAND_CSS
+        + _CHROME_CSS
+        + (trackless_landing.CSS if snow else _LANDING_CSS)
+        + "</style>"
+        + _self_snippet(brand)
+        + "</head><body>"  # eksplisitt head/body — LinkedIn-parseren er pirkete
+        + """<div class=wrap>
+"""
+        + _site_nav(request)
+        + ("</div>" + trackless_landing.main_html(brand) if snow else _sporlos_landing_body(T, brand))
+        + js + _site_footer(brand) + "</body></html>"
     )
+
+
+def _sporlos_landing_body(T, brand) -> str:
+    """Everything between the header and the footer on sporlos.no."""
+    return f"""
+<header class=hero>
+<div>
+  <span class="tag inn1">{T("landing.hero.tag")}</span>
+  <h1 class=inn2>{T("landing.hero.h1")}</h1>
+  <p class="lede inn3">{T("landing.hero.lede")}</p>
+  <div class="hero-ctas inn3">
+    <a class=btn href="/signup">{T("landing.hero.cta_trial")}</a>
+    <a href="/google-analytics-alternativ" style="font-size:.95rem">{T("landing.hero.compare")}</a>
+  </div>
+  <p class="fine inn3">{T("landing.hero.fine")}</p>
+</div>
+<div class="live inn3" aria-label="{T("landing.live.aria")}">
+  <div class=live-top><b>sporlos.no</b><span class=na><i class=livedot></i><span id=lper>&nbsp;</span></span></div>
+  <div class=live-kpis>
+    <div title="{T("landing.live.visitors_title")}"><b id=lv>&nbsp;</b><span>{T("landing.live.visitors")}</span></div>
+    <div><b id=lb>&nbsp;</b><span id=lblab>{T("landing.live.bounce")}</span></div>
+  </div>
+  <svg id=lspark viewBox="0 0 340 70" preserveAspectRatio="none" aria-hidden=true></svg>
+  <div class=demo-axis><span id=lfrom></span><span>{T("landing.live.today")}</span></div>
+  <p class=fine style="margin:.2rem 0 0;text-align:right"><a href="/demo">{T("landing.live.open_dashboard")}</a></p>
+</div>
+</header>
+
+<section>
+  <span class="tag kicker reveal">{T("landing.why.kicker")}</span>
+  <h2 class=reveal>{T("landing.why.h2")}</h2>
+  <div class="lov reveal">
+  <div>
+  <p style="color:var(--muted);max-width:40ch;margin:.2rem 0 1.1rem">{T("landing.why.intro")}</p>
+  <ul class=aldri>
+    <li><svg width=17 height=17 viewBox="0 0 64 64"><circle cx=32 cy=32 r=26 fill="var(--accent)"/><line x1=16 y1=52 x2=48 y2=12 stroke="var(--card)" stroke-width=8 stroke-linecap=round/></svg>{T("landing.why.li1")}</li>
+    <li><svg width=17 height=17 viewBox="0 0 64 64"><circle cx=32 cy=32 r=26 fill="var(--accent)"/><line x1=16 y1=52 x2=48 y2=12 stroke="var(--card)" stroke-width=8 stroke-linecap=round/></svg>{T("landing.why.li2")}</li>
+    <li><svg width=17 height=17 viewBox="0 0 64 64"><circle cx=32 cy=32 r=26 fill="var(--accent)"/><line x1=16 y1=52 x2=48 y2=12 stroke="var(--card)" stroke-width=8 stroke-linecap=round/></svg>{T("landing.why.li3")}</li>
+  </ul>
+  </div>
+  <div class=ark>
+    <div class=arkhode><span>{T("landing.law.head_l")}</span><span>{T("landing.law.head_r")}</span></div>
+    <p class=sitat>{T("landing.law.quote")}</p>
+    <p class=fri>{T("landing.law.source")}</p>
+    <div class=dom>
+      <svg width=26 height=26 viewBox="0 0 64 64" style="flex:none"><circle cx=32 cy=32 r=26 fill="var(--accent)"/><line x1=16 y1=52 x2=48 y2=12 stroke="var(--card)" stroke-width=8 stroke-linecap=round/></svg>
+      <div>{T("landing.law.dom")}<small>{T("landing.law.dom_small")}</small></div>
+    </div>
+  </div>
+  </div>
+</section>
+
+<section>
+  <span class="tag kicker reveal">{T("landing.features.kicker")}</span>
+  <h2 class=reveal>{T("landing.features.h2")}</h2>
+  <div class=cards>
+    <div class="card reveal"><h3>{T("landing.f1.h")}</h3><p>{T("landing.f1.p")}</p></div>
+    <div class="card reveal"><h3>{T("landing.f2.h")}</h3><p>{T("landing.f2.p")}</p></div>
+    <div class="card reveal"><h3>{T("landing.f3.h")}</h3><p>{T("landing.f3.p")}</p></div>
+    <div class="card reveal"><h3>{T("landing.f4.h")}</h3><p>{T("landing.f4.p")}</p></div>
+    <div class="card reveal"><h3>{T("landing.f5.h")}</h3><p>{T("landing.f5.p")}</p></div>
+    <div class="card reveal"><h3>{T("landing.f6.h")}</h3><p>{T("landing.f6.p")}</p></div>
+  </div>
+</section>
+
+<section id=installasjon>
+  <span class="tag kicker reveal">{T("landing.install.kicker")}</span>
+  <h2 class=reveal>{T("landing.install.h2")}</h2>
+  <p class="muted reveal" style="margin:0 0 1.1rem;max-width:42em">{T("landing.install.p")}</p>
+  <pre class="kode reveal"><code>{escape(_SNIPPET_TPL)}</code></pre>
+  <p class="fine reveal" style="margin-top:.8rem">{T("landing.install.guides")}</p>
+</section>
+
+<section id=priser>
+  <span class="tag kicker reveal">{T("landing.price.kicker")}</span>
+  <h2 class=reveal>{T("landing.price.h2")}</h2>
+  <p class=muted style="margin:0">{T("landing.price.p")}</p>
+  {_price_cards(brand)}
+  <div class="loft reveal">
+    <svg width=44 height=44 viewBox="0 0 64 64"><circle cx=32 cy=32 r=26 fill="var(--accent)"/><line x1=16 y1=52 x2=48 y2=12 stroke="var(--bg)" stroke-width=8 stroke-linecap=round/></svg>
+    <div>
+      <b>{T("landing.price.loft_b")}</b>
+      <small>{T("landing.price.loft_small")}</small>
+    </div>
+  </div>
+  <p class=fine>{T("landing.price.selfhost", email=brand.contact_email)}</p>
+  <a class=btn href="/signup" style="margin-top:.8rem">{T("landing.hero.cta_trial")}</a>
+  <p class=fine style="margin-top:.7rem">{T("landing.price.login")}</p>
+</section>
+
+</div>
+"""
 
 
 def _shell(request, title, inner, status_code=200):
