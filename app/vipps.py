@@ -25,7 +25,8 @@ import uuid
 
 import httpx
 
-from app import pricing
+from app import brand as brands
+from app import i18n, pricing
 
 VIPPS_MODE = os.environ.get("VIPPS_MODE", "test").lower()
 
@@ -44,7 +45,11 @@ BASE = "https://api.vipps.no" if VIPPS_MODE == "live" else "https://apitest.vipp
 # Prices live in app/pricing.py (øre/month excluding VAT). Vipps charges exactly the
 # amount we send, so every agreement and charge sends the total INCLUDING 25 % MVA.
 PLAN_ORE = pricing.PLAN_ORE
-PLAN_NAMES = {p: f"Sporløs {n}" for p, n in pricing.PLAN_NAMES.items()}
+
+
+def plan_name(plan: str) -> str:
+    """What the customer reads in Vipps, in the current brand."""
+    return f"{brands.current().name} {i18n.T(f'plan.{plan}')}"
 
 
 def charge_ore(plan: str) -> int:
@@ -98,17 +103,17 @@ def create_agreement(plan: str, base_url: str) -> dict:
     Returnerer {"agreementId": ..., "vippsConfirmationUrl": ...}.
     """
     amount = charge_ore(plan)
-    name = PLAN_NAMES[plan]
+    name = plan_name(plan)
     body = {
         "interval": {"unit": "MONTH", "count": 1},
         "pricing": {"type": "LEGACY", "amount": amount, "currency": "NOK"},
         "productName": name,
-        "productDescription": "Webanalyse uten cookies — sporlos.no (inkl. 25 % mva)",
+        "productDescription": i18n.T("vipps.description"),
         "merchantRedirectUrl": f"{base_url}/billing/vipps/retur",
         "merchantAgreementUrl": f"{base_url}/app",
         "initialCharge": {
             "amount": amount,
-            "description": f"{name} — første måned",
+            "description": i18n.T("vipps.first_month", name=name),
             "transactionType": "DIRECT_CAPTURE",
         },
     }
@@ -143,11 +148,12 @@ def stop_agreement(agreement_id: str) -> None:
 def create_charge(tenant_id: int, agreement_id: str, plan: str, due: dt.date) -> str:
     """Månedstrekk på aktiv avtale. Idempotent per tenant+måned."""
     ext = f"sporlos-{tenant_id}-{due:%Y-%m}"
+    month = f"{i18n.EN_MONTHS[due.month - 1]} {due.year}" if i18n.english() else f"{due:%B %Y}"
     body = {
         "amount": charge_ore(plan),
         "transactionType": "DIRECT_CAPTURE",
         "type": "RECURRING",
-        "description": f"{PLAN_NAMES[plan]} — {due:%B %Y}"[:45],
+        "description": f"{plan_name(plan)} — {month}"[:45],
         "due": due.isoformat(),
         "retryDays": 7,
         "externalId": ext,
@@ -217,7 +223,8 @@ def sweep() -> tuple[str, int]:
             if due <= today:  # forfall rukket å passere (nedetid e.l.) → skyv frem
                 due = today + dt.timedelta(days=2)
             try:
-                create_charge(t["id"], agid, t["plan"], due)
+                with brands.use(brands.by_slug(store.tenant_brand(t["id"]))):
+                    create_charge(t["id"], agid, t["plan"], due)
             except Exception as e:
                 print(f"  tenant {t['id']}: trekk feilet for {due}: {e}")
                 failed += 1

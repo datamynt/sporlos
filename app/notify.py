@@ -9,24 +9,27 @@ from __future__ import annotations
 import os
 from datetime import datetime, timedelta, timezone
 
-from app import auth, mailer, store
+from app import auth, i18n, mailer, store
+from app import brand as brands
 from app import export as data_export
+
+T = i18n.T
+
+
+def _account_brand(tenant_id: int):
+    """Cron mails have no request: the account's own front decides language and links."""
+    return brands.use(brands.by_slug(store.tenant_brand(tenant_id)))
 
 
 def _base() -> str:
     d = os.environ.get("SPORLOS_DOMAIN")
-    return f"https://{d}" if d and "FYLL" not in d else "https://sporlos.no"
+    return brands.base_url(f"https://{d}" if d and "FYLL" not in d else "https://sporlos.no")
 
 
 def send_verification(uid: int, email: str) -> bool:
     """Send e-postbekreftelse (signert lenke, ingen DB-token)."""
     link = f"{_base()}/verify?uid={uid}&t={auth.sign_token('verify', str(uid))}"
-    return mailer.send(
-        email,
-        "Bekreft e-posten din - Sporløs",
-        f"Hei,\n\nBekreft e-postadressen din for Sporløs:\n{link}\n\n"
-        "Opprettet du ikke en konto? Se bort fra denne e-posten.\n\nSporløs",
-    )
+    return mailer.send(email, T("mail.verify.subject"), T("mail.verify.body", link=link))
 
 
 def send_trial_reminders(within_days: int = 3) -> tuple[int, int]:
@@ -43,13 +46,12 @@ def send_trial_reminders(within_days: int = 3) -> tuple[int, int]:
             days = max(0, (ends - datetime.now(timezone.utc)).days)
         except Exception:
             days = within_days
-        naar = "i dag" if days == 0 else ("i morgen" if days == 1 else f"om {days} dager")
-        body = (
-            f"Hei,\n\nPrøveperioden din på Sporløs går ut {naar}.\n\n"
-            f"Velg en plan, så fortsetter målingen uten avbrudd:\n{_base()}/app\n\n"
-            "Spørsmål, eller trenger du litt mer tid? Bare svar på denne e-posten.\n\nSporløs"
-        )
-        if mailer.send(email, "Prøveperioden din på Sporløs går snart ut", body):
+        with _account_brand(r["id"]):
+            naar = (T("mail.trial.today") if days == 0 else
+                    T("mail.trial.tomorrow") if days == 1 else T("mail.trial.in_days", n=days))
+            ok = mailer.send(email, T("mail.trial.subject"),
+                             T("mail.trial.body", when=naar, link=f"{_base()}/app"))
+        if ok:
             store.mark_trial_reminded(r["id"])
             sent += 1
         else:
@@ -62,6 +64,8 @@ _MONTHS = ["januar", "februar", "mars", "april", "mai", "juni", "juli", "august"
 
 
 def _no_long_date(dt: datetime) -> str:
+    if i18n.english():
+        return f"{dt.day} {i18n.EN_MONTHS[dt.month - 1]} {dt.year}"
     return f"{dt.day}. {_MONTHS[dt.month - 1]} {dt.year}"
 
 
@@ -70,29 +74,12 @@ def deletion_warning_mail(c: dict, now: datetime) -> tuple[str, str]:
     account becomes deletable. `c` is one row of store.deletion_warning_candidates()."""
     when = _no_long_date(c["delete_on"])
     ended = _no_long_date(c["ended_at"])
-    why = (f"prøveperioden gikk ut {ended}" if c["category"] == "trial_expired"
-           else f"abonnementet ble avsluttet {ended}")
+    why = (T("mail.deletion.why_trial", date=ended) if c["category"] == "trial_expired"
+           else T("mail.deletion.why_sub", date=ended))
     params = data_export.sign_link(c["id"], c["delete_on"] + timedelta(days=1))
     link = f"{_base()}/eksport?" + "&".join(f"{k}={v}" for k, v in params.items())
-    body = (
-        "Hei,\n\n"
-        f"Kontoen «{c['name']}» på Sporløs er ikke lenger aktiv ({why}). Derfor blir kontoen og "
-        f"alle dataene i den slettet {when}.\n\n"
-        "Dette blir slettet:\n"
-        "- alle nettstedene dine, med statistikk, dagstall, mål, trakter og søkedata\n"
-        "- API-nøklene og alle brukerne på kontoen\n"
-        "Sikkerhetskopiene rulleres ut innen 35 dager etter det.\n\n"
-        "Vil du ta vare på dataene dine?\n"
-        "Last ned alt som en ZIP med regnearkfiler (CSV), også de rå hendelsene som fortsatt er "
-        f"lagret:\n{link}\n"
-        "Lenken virker til kontoen slettes. Du kan også logge inn på "
-        f"{_base()}/login og trykke «Last ned alle data» på kontosiden.\n\n"
-        "Vil du beholde kontoen?\n"
-        f"Velg en plan før {when}, så slettes ingenting og målingen fortsetter:\n{_base()}/app\n\n"
-        "Dette er den eneste e-posten vi sender om slettingen. Spørsmål? Bare svar på denne "
-        "e-posten.\n\nSporløs"
-    )
-    return f"Kontoen din på Sporløs slettes {when}. Last ned dataene dine nå", body
+    body = T("mail.deletion.body", name=c["name"], why=why, when=when, link=link, base=_base())
+    return T("mail.deletion.subject", when=when), body
 
 
 def send_deletion_warnings(enforce: bool = False, now: datetime | None = None,
@@ -111,8 +98,10 @@ def send_deletion_warnings(enforce: bool = False, now: datetime | None = None,
     if not enforce:
         return res
     for c in due[:limit]:
-        subject, body = deletion_warning_mail(c, now)
-        if mailer.send(c["email"], subject, body):
+        with _account_brand(c["id"]):
+            subject, body = deletion_warning_mail(c, now)
+            ok = mailer.send(c["email"], subject, body)
+        if ok:
             store.mark_deletion_warned(c["id"], now)
             res["sent"] += 1
         else:
@@ -155,17 +144,15 @@ def send_overage_alerts() -> tuple[int, int]:
         usage = store.monthly_usage(t["id"])
         if usage["pageviews"] <= pv_lim:
             continue
-        tid = str(t["id"])
-        unsub = f"{_base()}/unsubscribe?tid={tid}&t={auth.sign_token('unsub', tid)}"
-        fmt = lambda n: f"{n:,}".replace(",", " ")  # noqa: E731 — tusenskille med mellomrom
-        body = (
-            "Hei,\n\nGratulerer, nettstedene dine vokser! Du har passert planens "
-            f"{fmt(pv_lim)} visninger denne måneden ({fmt(usage['pageviews'])} så langt).\n\n"
-            "Alt måles fortsatt som før, og vi kaster aldri data. Men vurder gjerne "
-            f"å oppgradere, så planen passer trafikken:\n{_base()}/app\n\n"
-            f"Vil du ikke ha slike varsler? Meld deg av her:\n{unsub}\n\nSporløs"
-        )
-        if mailer.send(t["email"], "Nettstedene dine vokser – du har passert planens visninger", body):
+        with _account_brand(t["id"]):
+            tid = str(t["id"])
+            unsub = f"{_base()}/unsubscribe?tid={tid}&t={auth.sign_token('unsub', tid)}"
+            sep = "," if i18n.english() else " "  # thousands separator
+            fmt = lambda n: f"{n:,}".replace(",", sep)  # noqa: E731
+            body = T("mail.overage.body", limit=fmt(pv_lim), used=fmt(usage["pageviews"]),
+                     link=f"{_base()}/app", unsubscribe=unsub)
+            ok = mailer.send(t["email"], T("mail.overage.subject"), body)
+        if ok:
             store.mark_overage_notified(t["id"])
             sent += 1
         else:
@@ -180,25 +167,22 @@ def send_weekly_reports(days: int = 7) -> int:
 
     sent = 0
     for t in store.weekly_report_data(days):
-        blocks = []
-        for s in t["sites"]:
-            if s["pv"] <= 0:
+        with _account_brand(t["tenant_id"]):
+            blocks = []
+            for s in t["sites"]:
+                if s["pv"] <= 0:
+                    continue
+                facts = insights.summary(s["id"], days)
+                blocks.append(
+                    summary.render_text(s["domain"], facts)
+                    + "\n" + T("mail.weekly.see", link=f"{_base()}/app?site={s['public_id']}")
+                )
+            if not blocks:
                 continue
-            facts = insights.summary(s["id"], days)
-            blocks.append(
-                summary.render_text(s["domain"], facts)
-                + f"\nSe tallene: {_base()}/app?site={s['public_id']}"
-            )
-        if not blocks:
-            continue
-        tid = str(t["tenant_id"])
-        unsub = f"{_base()}/unsubscribe?tid={tid}&t={auth.sign_token('unsub', tid)}"
-        body = (
-            "Hei,\n\n"
-            + "\n\n".join(blocks)
-            + f"\n\nSe full statistikk: {_base()}/app\n\n"
-            f"Vil du ikke ha ukerapport? Meld av her:\n{unsub}\n\nSporløs"
-        )
-        if mailer.send(t["email"], "Din uke på Sporløs", body):
-            sent += 1
+            tid = str(t["tenant_id"])
+            unsub = f"{_base()}/unsubscribe?tid={tid}&t={auth.sign_token('unsub', tid)}"
+            body = T("mail.weekly.body", blocks="\n\n".join(blocks), link=f"{_base()}/app",
+                     unsubscribe=unsub)
+            if mailer.send(t["email"], T("mail.weekly.subject"), body):
+                sent += 1
     return sent

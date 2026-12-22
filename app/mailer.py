@@ -18,12 +18,24 @@ import os
 import smtplib
 import ssl
 from email.message import EmailMessage
+from email.utils import formataddr, parseaddr
+
+from app import brand as brands
 
 log = logging.getLogger("sporlos.mailer")
 
 
 def _from() -> str | None:
     return os.environ.get("MAIL_FROM") or os.environ.get("SMTP_USER")
+
+
+def _sender() -> str | None:
+    """The From header. A mail in another brand than Sporløs carries that brand's name; the
+    address is still the configured one (MAIL_FROM)."""
+    frm, brand = _from(), brands.current()
+    if brand is brands.SPORLOS or not frm:
+        return frm
+    return formataddr((brand.name, parseaddr(frm)[1]))
 
 
 def configured() -> bool:
@@ -36,7 +48,7 @@ def send(to: str, subject: str, body: str) -> bool:
     if not configured():
         log.warning("SMTP ikke konfigurert — e-post ikke sendt (to=%s subject=%r)", to, subject)
         return False
-    frm = _from()
+    frm = _sender()
     host = os.environ["SMTP_HOST"]
     port = int(os.environ.get("SMTP_PORT", "587"))
     user, pw = os.environ.get("SMTP_USER"), os.environ.get("SMTP_PASS")

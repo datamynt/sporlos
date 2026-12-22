@@ -5,12 +5,18 @@ appears in the markup (HTML fragments are allowed and rendered as-is). Missing
 keys or an unknown language fall back to Norwegian, so adding a new string in
 the source language never breaks an existing front.
 
-In here so far: the shared header and footer, page metadata, and the Norwegian landing
-page. The English landing copy sits with its markup in app/landing.py. Dashboard and legal
-pages move over in follow-up PRs.
+In here: the shared header and footer, page metadata and the Norwegian landing page. The
+logged-in side (sign-up, login, dashboard, billing, mails) sits in app/i18n_app.py, both
+languages next to each other, and is merged in below. The English landing copy sits with
+its markup in app/landing.py. Legal and other public pages are Norwegian only.
 """
 
 from __future__ import annotations
+
+from datetime import date
+
+from app import brand as brands
+from app.i18n_app import TEXT as _APP_TEXT
 
 DEFAULT_LANG = "no"
 
@@ -182,6 +188,9 @@ EN: dict[str, str] = {
     "footer.part_of_aria": "Part of Datamynt",
 }
 
+NO.update({key: no for key, (no, _en) in _APP_TEXT.items()})
+EN.update({key: en for key, (_no, en) in _APP_TEXT.items()})
+
 CATALOGS: dict[str, dict[str, str]] = {"no": NO, "en": EN}
 
 
@@ -196,3 +205,37 @@ def t(lang: str, key: str, **kw) -> str:
 
 def has(lang: str, key: str) -> bool:
     return key in (CATALOGS.get(lang) or NO)
+
+
+def T(key: str, **kw) -> str:
+    """`t` in the language of the current brand (see app/brand.py)."""
+    return t(brands.current().lang, key, **kw)
+
+
+def english() -> bool:
+    """True when the current brand speaks English: numbers and dates differ too."""
+    return brands.current().lang == "en"
+
+
+def TN(key: str, count, **kw) -> str:
+    """`T(key)`, or `T(key + "_one")` on an English page when `count` is exactly one.
+    Norwegian keeps the one form it has, so its text does not change."""
+    if count == 1 and english():
+        key += "_one"
+    return T(key, **kw)
+
+
+# ── English dates ─────────────────────────────────────────────────────────────
+# Spelled out here: the server's locale must not decide what a customer reads.
+EN_MONTHS = ("January", "February", "March", "April", "May", "June", "July", "August",
+             "September", "October", "November", "December")
+EN_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+
+
+def en_date(v) -> str:
+    """A date, datetime or "2026-10-30…" string as «30 Oct 2026» (else unchanged)."""
+    try:
+        d = date.fromisoformat(str(v)[:10])
+    except ValueError:
+        return str(v or "")
+    return f"{d.day} {EN_MONTHS[d.month - 1][:3]} {d.year}"
