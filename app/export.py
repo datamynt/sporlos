@@ -2,7 +2,8 @@
 
 A customer owns their data. This is the answer to "give me everything": one ZIP per site,
 or one for the whole account, with semicolon-separated UTF-8 CSV files that Norwegian
-Excel opens directly (BOM, decimal comma), and a README.txt that explains each file.
+Excel opens directly (BOM, decimal comma), and a README.txt that explains each file. The
+English front gets the same export translated (app/export_en.py).
 
 What is NOT in it, on purpose:
   - visitor_hash. It is our join key (a daily-salted one-way hash); the customer gets the
@@ -31,7 +32,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Callable, Iterable, Iterator
 
-from app import auth, store
+from app import auth, export_en, store
 from app.geo import country_no
 
 P = store.P
@@ -55,23 +56,23 @@ def csv_cell(v):
     return v
 
 
-def _num(v: float | Decimal) -> str:
+def _num(v: float | Decimal, point: str = ",") -> str:
     if isinstance(v, Decimal):
         v = float(v)
     if v == int(v):
         return str(int(v))
-    return f"{v:.4f}".rstrip("0").rstrip(".").replace(".", ",")  # decimal comma for Excel
+    return f"{v:.4f}".rstrip("0").rstrip(".").replace(".", point)  # decimal comma for Excel
 
 
-def fmt(v) -> str:
+def fmt(v, lang: str = "no") -> str:
     if v is None:
         return ""
     if isinstance(v, bool):
-        return "ja" if v else "nei"
+        return ("yes" if v else "no") if lang == "en" else ("ja" if v else "nei")
     if isinstance(v, int):
         return str(v)
     if isinstance(v, (float, Decimal)):
-        return _num(v)
+        return _num(v, "." if lang == "en" else ",")
     if isinstance(v, datetime):
         if v.tzinfo:
             v = v.astimezone(timezone.utc)
@@ -582,7 +583,7 @@ class _Sink:
         return out
 
 
-def stream_zip(entries: list[tuple[str, object]], now: datetime) -> Iterator[bytes]:
+def stream_zip(entries: list[tuple[str, object]], now: datetime, lang: str = "no") -> Iterator[bytes]:
     """The ZIP as chunks. An entry is (path, text) for a text file or (path, producer)
     where producer() returns (header, rows) for a CSV file."""
     sink = _Sink()
@@ -600,11 +601,11 @@ def stream_zip(entries: list[tuple[str, object]], now: datetime) -> Iterator[byt
                     header, rows = content()
                     f.write(b"\xef\xbb\xbf")  # BOM: Excel reads æøå correctly
                     buf = io.StringIO()
-                    w = csv.writer(buf, delimiter=";")
+                    w = csv.writer(buf, delimiter="," if lang == "en" else ";")
                     w.writerow(header)
                     n = 0
                     for row in rows:
-                        w.writerow([fmt(c) for c in row])
+                        w.writerow([fmt(c, lang) for c in row])
                         n += 1
                         if n % FLUSH_EVERY == 0:
                             f.write(buf.getvalue().encode("utf-8"))
@@ -625,27 +626,46 @@ def stream_zip(entries: list[tuple[str, object]], now: datetime) -> Iterator[byt
         sink.drain()
 
 
-def site_zip(site: dict, now: datetime | None = None) -> Iterator[bytes]:
+def _english(entries: list[tuple[str, object]]) -> list[tuple[str, object]]:
+    """The same entries with English file names, columns and stored values."""
+    names = {**export_en.SITE_FILES, **export_en.ACCOUNT_FILES}
+    out: list[tuple[str, object]] = []
+    for path, content in entries:
+        if isinstance(content, str):
+            out.append((path, content))
+            continue
+        folder, _, name = path.rpartition("/")
+
+        def produce(content=content, name=name):
+            return export_en.table(name, *content())
+
+        out.append(((folder + "/" if folder else "") + names[name][0], produce))
+    return out
+
+
+def site_zip(site: dict, now: datetime | None = None, lang: str = "no") -> Iterator[bytes]:
     now = now or datetime.now(timezone.utc)
-    entries: list[tuple[str, object]] = [("README.txt", readme_text("site", site["domain"], now))]
+    readme = export_en.readme_text if lang == "en" else readme_text
+    entries: list[tuple[str, object]] = [("README.txt", readme("site", site["domain"], now))]
     entries += site_entries(site)
-    return stream_zip(entries, now)
+    return stream_zip(_english(entries) if lang == "en" else entries, now, lang)
 
 
-def account_zip(tenant_id: int, now: datetime | None = None) -> Iterator[bytes]:
+def account_zip(tenant_id: int, now: datetime | None = None, lang: str = "no") -> Iterator[bytes]:
     now = now or datetime.now(timezone.utc)
     tenant = store.get_tenant(tenant_id) or {}
     sites = _rows(f"SELECT id, public_id, domain FROM sites WHERE tenant_id = {P} ORDER BY domain, id",
                   (tenant_id,))
     folders = _folder_names(sites)
+    readme = export_en.readme_text if lang == "en" else readme_text
     entries: list[tuple[str, object]] = [
-        ("README.txt", readme_text("account", tenant.get("name") or "", now,
-                                   {s["public_id"]: folders[int(s["id"])] for s in sites})),
+        ("README.txt", readme("account", tenant.get("name") or "", now,
+                              {s["public_id"]: folders[int(s["id"])] for s in sites})),
     ]
     entries += _account_files(tenant_id)
     for s in sites:
         entries += site_entries(s, prefix=folders[int(s["id"])] + "/")
-    return stream_zip(entries, now)
+    return stream_zip(_english(entries) if lang == "en" else entries, now, lang)
 
 
 class Guarded:

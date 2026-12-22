@@ -1,4 +1,4 @@
-"""Norwegian wording for the deterministic summary (app/insights.py).
+"""Wording for the deterministic summary (app/insights.py), in the current brand's language.
 
 One place for the text shared by the dashboard card, the report page and the weekly
 email. Every number comes from `insights.summary`; nothing here queries the database.
@@ -14,23 +14,16 @@ import json
 from datetime import date
 from html import escape
 
+from app import i18n
 from app.insights import MOVER_MIN_ABS, MOVER_MIN_PCT, QUERY_MIN_ABS
 
-PERIOD_PHRASE = {
-    1: "i dag",
-    7: "siste 7 dager",
-    30: "siste 30 dager",
-    90: "siste 90 dager",
-    180: "siste 6 måneder",
-    365: "siste 12 måneder",
-}
+T = i18n.T
 
-DIM_LABELS = {
-    "page": "Sider",
-    "source": "Kilder",
-    "campaign": "Kampanjer",
-    "device": "Enheter",
-}
+def _period_phrase(days: int) -> str:
+    if days in (1, 7, 30, 90, 180, 365):
+        return T(f"period.phrase.{days}")
+    return T("sum.last_days", n=days)
+
 
 _DIM_ORDER = ("page", "source", "campaign", "device")
 
@@ -42,23 +35,27 @@ _NO_MONTHS = (
 
 
 def _n(n) -> str:
-    return f"{int(n or 0):,}".replace(",", " ")
+    num = f"{int(n or 0):,}"
+    return num if i18n.english() else num.replace(",", "\u00a0")
 
 
 def _dec(x, places: int = 1) -> str:
-    return f"{float(x or 0):.{places}f}".replace(".", ",")
+    num = f"{float(x or 0):.{places}f}"
+    return num if i18n.english() else num.replace(".", ",")
 
 
 def _pct(x, places: int = 1) -> str:
-    return f"{_dec(x, places)} %"
+    return T("fmt.percent", n=_dec(x, places))
 
 
 def _kr(cents, currency: str = "NOK") -> str:
-    return f"{_n(round((cents or 0) / 100))} {'kr' if currency == 'NOK' else currency}"
+    return f"{_n(round((cents or 0) / 100))} {T('fmt.kr') if currency == 'NOK' else currency}"
 
 
 def _dmy(iso: str) -> str:
     d = str(iso or "")[:10]
+    if i18n.english() and len(d) == 10:
+        return escape(i18n.en_date(d))
     return f"{d[8:10]}.{d[5:7]}.{d[0:4]}" if len(d) == 10 else escape(d)
 
 
@@ -67,6 +64,8 @@ def _long_date(iso: str) -> str:
         d = date.fromisoformat(str(iso)[:10])
     except ValueError:
         return escape(str(iso))
+    if i18n.english():
+        return f"{i18n.EN_WEEKDAYS[d.weekday()]} {d.day} {i18n.EN_MONTHS[d.month - 1]}"
     return f"{_NO_WEEKDAYS[d.weekday()]} {d.day}. {_NO_MONTHS[d.month - 1]}"
 
 
@@ -78,15 +77,15 @@ def _change_phrase(stat: dict) -> str:
     """«+12 %», «−3 %», «ny» when there was nothing before, «» when not comparable."""
     now, prev = int(stat.get("now") or 0), int(stat.get("prev") or 0)
     if now == prev:
-        return "uendret" if now else ""
+        return T('sum.unchanged') if now else ""
     if prev == 0:
-        return "ny"
+        return T("sum.new")
     pct = stat.get("pct")
     if pct is None:
         return f"{_signed(now - prev)}"
     if abs(pct) >= 1000:  # tiny previous base: absolute delta says more than %.
         return _signed(now - prev)
-    return f"{'+' if pct > 0 else '−'}{_dec(abs(pct), 0 if abs(pct) >= 10 else 1)} %"
+    return ("+" if pct > 0 else "−") + _pct(abs(pct), 0 if abs(pct) >= 10 else 1)
 
 
 def _with_change(label: str, stat: dict) -> str:
@@ -98,26 +97,32 @@ def _campaign_label(key: str) -> str:
     try:
         parts = json.loads(key)
         if isinstance(parts, list):
-            return " · ".join(str(p) for p in parts if p) or "ukjent"
+            return " · ".join(str(p) for p in parts if p) or T("common.unknown")
     except (ValueError, TypeError):
         pass
     return str(key)
+
+
+def _shown(value) -> str:
+    """Values the store writes itself are Norwegian; the English front translates them."""
+    v = str(value)
+    return {"direkte": "direct", "ukjent": "unknown", "Annet": "Other"}.get(v, v) if i18n.english() else v
 
 
 def _mover_label(dim: str, key: str) -> str:
     if dim == "campaign":
         return _campaign_label(key)
     if dim == "source" and key == "direkte":
-        return "Direkte"
+        return T("conv.direct")
     if dim == "device":
-        return {"desktop": "Datamaskin", "mobil": "Mobil", "tablet": "Nettbrett"}.get(key, key)
-    return str(key)
+        return T(f"device.{key}") if key in ("desktop", "mobil", "tablet") else _shown(key)
+    return _shown(key)
 
 
 def _notes_phrase(notes: list[dict], limit: int = 3) -> str:
-    bits = [f'{_dmy(n["day"])} «{n["text"]}»' for n in notes[:limit]]
+    bits = [T("sum.note_bit", date=_dmy(n["day"]), text=n["text"]) for n in notes[:limit]]
     if len(notes) > limit:
-        bits.append(f"+{len(notes) - limit} til")
+        bits.append(T('sum.more', a=len(notes) - limit))
     return "; ".join(bits)
 
 
@@ -129,84 +134,81 @@ def bullets(facts: dict) -> list[str]:
     out: list[str] = []
 
     if pv["now"] == 0:
-        line = f"Ingen besøk målt i {PERIOD_PHRASE.get(days, f'siste {days} dager')}."
+        line = T("sum.no_visits", period=_period_phrase(days))
         if pv["prev"]:
-            line += f" Forrige periode: {_n(pv['prev'])} sidevisninger."
+            line += T('sum.prev_views', a=_n(pv['prev']))
         out.append(line)
     else:
-        vis_label = "Unike besøkende" if days == 1 else "Unike besøkende (summert per dag)"
+        vis_label = T("sum.visitors") if days == 1 else T("sum.visitors_summed")
         traffic = (
             _with_change(vis_label, k["visitors"]) + ". "
-            + _with_change("Sidevisninger", pv) + ". "
-            + _with_change("Besøk", k["sessions"]) + "."
+            + _with_change(T("sum.pageviews"), pv) + ". "
+            + _with_change(T("sum.visits"), k["sessions"]) + "."
         )
         out.append(traffic)
         b = k["bounce_rate"]
         if k["sessions"]["now"] or k["sessions"]["prev"]:
-            eng = f"Fluktfrekvens: {_pct(b['now'], 0)}"
+            eng = T('sum.bounce', a=_pct(b['now'], 0))
             if k["sessions"]["prev"]:
-                eng += f" (mot {_pct(b['prev'], 0)} forrige periode)"
-            eng += f". Sider per besøk: {_dec(k['views_per_session']['now'], 1)}."
+                eng += T('sum.bounce_prev', a=_pct(b['prev'], 0))
+            eng += T('sum.depth', a=_dec(k['views_per_session']['now'], 1))
             out.append(eng)
 
     best = facts.get("best_day")
     if days > 1 and best:
         line = (
-            f"Travleste dag: {_long_date(best['day'])} — "
-            f"{_n(best['pageviews'])} sidevisninger, {_n(best['visitors'])} unike."
+            T("sum.best_day", day=_long_date(best['day']), views=_n(best['pageviews']),
+              visitors=_n(best['visitors']))
         )
         same_day = [n for n in (facts.get("notes") or []) if n["day"] == best["day"]]
         if same_day:
-            line += f' Merknad samme dag: «{same_day[0]["text"]}».'
+            line += T('sum.same_day', a=same_day[0]["text"])
         out.append(line)
 
     top_page = facts.get("top_page")
     if pv["now"] and top_page:
         share = _pct(top_page["share"], 0) if top_page["share"] else ""
         out.append(
-            f"Mest besøkte side: {top_page['path']} — {_n(top_page['pageviews'])} sidevisninger"
-            + (f" ({share} av trafikken)" if share else "") + "."
+            T("sum.top_page", path=top_page['path'], views=_n(top_page['pageviews']))
+            + (T("sum.of_traffic_paren", share=share) if share else "") + "."
         )
     top_src = facts.get("top_source")
     if pv["now"] and top_src:
-        label = "Direkte" if top_src["src"] == "direkte" else top_src["src"]
+        label = T("conv.direct") if top_src["src"] == "direkte" else _shown(top_src["src"])
         share = _pct(top_src["share"], 0) if top_src["share"] else ""
         out.append(
-            f"Største kilde: {label}"
-            + (f" — {share} av sidevisningene" if share else "") + "."
+            T("sum.top_source", source=label)
+            + (T("sum.of_views_dash", share=share) if share else "") + "."
         )
 
     for g in (facts.get("goals") or [])[:5]:
-        line = (
-            f'Mål «{g["name"]}»: {_n(g["completions"])} fullført '
-            f"({_pct(g['rate'], 1)} av besøkende)"
-        )
+        line = T("sum.goal", name=g["name"], n=_n(g["completions"]), rate=_pct(g['rate'], 1))
         if g["prev"] or g["completions"]:
-            line += f", {_signed(g['diff'])} mot forrige periode" if g["diff"] else ", uendret"
+            line += T("sum.goal_diff", diff=_signed(g['diff'])) if g["diff"] else ", " + T("sum.unchanged")
         out.append(line + ".")
 
     ec = facts.get("ecommerce")
     if ec:
         orders, rev = ec["orders"], ec["revenue_cents"]
         if orders["now"] == 0 and orders["prev"] > 0:
-            line = f"E-handel: ingen ordrer (forrige periode: {_n(orders['prev'])})."
+            line = T('sum.ecom_none', a=_n(orders['prev']))
         else:
             o_phrase, r_phrase = _change_phrase(orders), _change_phrase(rev)
-            word = "ordre" if orders["now"] == 1 else "ordrer"
+            word = T("sum.order") if orders["now"] == 1 else T("sum.orders")
             line = (
-                f"E-handel: {_n(orders['now'])} {word}"
+                T("sum.ecom", n=_n(orders['now']), word=word)
                 + (f" ({o_phrase})" if o_phrase else "")
-                + f", omsetning {_kr(rev['now'], ec['currency'])}"
+                + T("sum.revenue", amount=_kr(rev['now'], ec['currency']))
                 + (f" ({r_phrase})" if r_phrase else "")
             )
             if orders["now"]:
-                line += f". Snittordre {_kr(ec['aov_cents']['now'], ec['currency'])}"
+                line += T('sum.aov', a=_kr(ec['aov_cents']['now'], ec['currency']))
             line += "."
             if ec.get("top_product") and orders["now"]:
                 tp = ec["top_product"]
                 line += (
-                    f" Mest solgte: {tp['name']} ({_n(tp['qty'])} stk, "
-                    f"{_kr(tp['revenue_cents'], ec['currency'])})."
+                    T("sum.best_seller", name=tp['name'], qty=_n(tp['qty']),
+                      amount=_kr(tp['revenue_cents'], ec['currency']))
                 )
         out.append(line)
 
@@ -214,34 +216,33 @@ def bullets(facts: dict) -> list[str]:
     if se:
         if se.get("has_search"):
             g = se["google"]
-            line = (
-                "Google-søk (t.o.m. i forgårs): "
-                + _with_change("klikk", g["clicks"]) + ", "
-                + _with_change("visninger", g["impressions"]).replace("visninger: ", "")
-            )
+            impressions = _with_change(T("sum.views"), g["impressions"])
+            if not i18n.english():  # Norwegian gives the second number without a label
+                impressions = impressions.replace(T("sum.views") + ": ", "")
+            line = T("sum.google") + _with_change(T("sum.clicks"), g["clicks"]) + ", " + impressions
             pos = g["position"]["now"]
             if pos is not None:
-                line += f"; snittposisjon {_dec(pos, 1)}"
+                line += T("sum.position", pos=_dec(pos, 1))
                 if g["position"]["prev"] is not None:
-                    line += f" (mot {_dec(g['position']['prev'], 1)})"
+                    line += T("sum.against", value=_dec(g['position']['prev'], 1))
             line += "."
             extras = []
             if se["bing"]["clicks"]["now"] or se["bing"]["impressions"]["now"]:
-                extras.append(f"Bing: {_n(se['bing']['clicks']['now'])} klikk")
+                extras.append(f"Bing: {_n(se['bing']['clicks']['now'])} " + T("sum.clicks"))
             if se["gmc"]["clicks"]["now"] or se["gmc"]["impressions"]["now"]:
-                extras.append(f"Google Shopping: {_n(se['gmc']['clicks']['now'])} klikk")
+                extras.append(f"Google Shopping: {_n(se['gmc']['clicks']['now'])} " + T("sum.clicks"))
             if extras:
                 line += " " + " · ".join(extras) + "."
             out.append(line)
         ai = se["ai"]
         if ai["now"] or ai["prev"]:
             out.append(
-                _with_change("Besøk fra KI-assistenter", ai) + "."
+                _with_change(T("sum.ai_visits"), ai) + "."
             )
 
     notes = facts.get("notes") or []
     if notes:
-        out.append(f"Merknader i perioden: {_notes_phrase(notes)}.")
+        out.append(T("sum.notes", notes=_notes_phrase(notes)))
 
     return out
 
@@ -258,24 +259,24 @@ def change_bullets(changes: dict, limit: int = 3) -> list[str]:
             f"({_n(r['prev'])} → {_n(r['now'])})"
             for r in rows
         ]
-        out.append(f"{DIM_LABELS[dim]}: " + "; ".join(parts) + ".")
+        out.append(T(f"sum.dims.{dim}") + ": " + "; ".join(parts) + ".")
     qrows = (changes.get("queries") or [])[:limit]
     if qrows:
         parts = [
-            f"«{r['k']}» {_signed(r['diff'])} klikk ({_n(r['prev_clicks'])} → {_n(r['clicks'])})"
+            T("sum.query_move", query=r['k'], diff=_signed(r['diff']), prev=_n(r['prev_clicks']),
+              now=_n(r['clicks']))
             for r in qrows
         ]
-        out.append("Søkeord: " + "; ".join(parts) + ".")
+        out.append(T("sum.queries") + "; ".join(parts) + ".")
     return out
 
 
-_THRESHOLD_CORE = (
-    f"Terskel for endringer: minst {MOVER_MIN_ABS} besøkende og {round(MOVER_MIN_PCT)} % endring."
-)
-_THRESHOLD_NOTE = _THRESHOLD_CORE + f" (Søkeord: minst {QUERY_MIN_ABS} klikk.)"
-_COUNT_NOTE = (
-    "Unike besøkende over flere dager er summen av unike per dag — vi følger ingen på tvers av dager."
-)
+def _threshold_core() -> str:
+    return T("sum.threshold", visitors=MOVER_MIN_ABS, pct=round(MOVER_MIN_PCT))
+
+
+def _threshold_note() -> str:
+    return _threshold_core() + T("sum.threshold_queries", clicks=QUERY_MIN_ABS)
 
 
 def render_inner(facts: dict) -> str:
@@ -295,16 +296,16 @@ def render_inner(facts: dict) -> str:
         # the report still shows it).
         items = "".join(f"<li>{escape(b)}</li>" for b in bullets(facts))
         return (
-            "<h3>Sammendrag</h3>"
+            f"<h3>{T('sum.h')}</h3>"
             f'<ul class=sumlist style="margin:.4rem 0 .6rem;padding-left:1.2rem;font-size:.92rem;line-height:1.55">{items}</ul>'
-            "<h3>Hva endret seg?</h3>"
+            f"<h3>{T('sum.changed_h')}</h3>"
             '<ul class=sumlist style="margin:.4rem 0 .6rem;padding-left:1.2rem;font-size:.92rem;line-height:1.55">'
-            f"<li>{escape(_THRESHOLD_CORE)}</li></ul>"
-            f'<p class=hint style="margin:.4rem 0 0">{escape(_THRESHOLD_NOTE)} {escape(_COUNT_NOTE)}</p>'
+            f"<li>{escape(_threshold_core())}</li></ul>"
+            f'<p class=hint style="margin:.4rem 0 0">{escape(_threshold_note())} {escape(T("sum.count_note"))}</p>'
         )
 
     days = int(facts.get("days") or 7)
-    period = PERIOD_PHRASE.get(days, f"siste {days} dager")
+    period = _period_phrase(days)
     series = facts.get("series") or []
     notes = facts.get("notes") or []
     blocks: list[str] = []
@@ -314,22 +315,22 @@ def render_inner(facts: dict) -> str:
     if days > 1 and best:
         same_day = [n for n in notes if n["day"] == best["day"]]
         note_html = (
-            '<div class="mg-samenote"><span class="mg-ndot"></span><span>Merknad samme dag: '
-            f"«{escape(str(same_day[0]['text']))}»</span></div>"
+            '<div class="mg-samenote"><span class="mg-ndot"></span><span>'
+            f"{T('sum.same_day_tile', text=escape(str(same_day[0]['text'])))}</span></div>"
             if same_day
             else ""
         )
-        note_hint = " · prikk = merknad" if notes else ""
+        note_hint = T("sum.dot_note") if notes else ""
         blocks.append(
             '<div class="mg-tile mg-span2">'
-            '<div class="mg-k">Travleste dag</div>'
+            f'<div class="mg-k">{T("sum.k.best_day")}</div>'
             '<div class="mg-besttop">'
             f'<span class="mg-date">{escape(_long_date(best["day"]))}</span>'
-            f'<span class="mg-nums"><b>{_n(best["pageviews"])}</b> sidevisninger · '
-            f'<b>{_n(best["visitors"])}</b> unike</span>'
+            f'<span class="mg-nums"><b>{_n(best["pageviews"])}</b> {T("sum.u.pageviews")} · '
+            f'<b>{_n(best["visitors"])}</b> {T("sum.u.unique")}</span>'
             "</div>"
             f"{_day_strip(series, notes, best['day'])}"
-            f'<div class="mg-striphint">Hver søyle = én dag{escape(note_hint)}</div>'
+            f'<div class="mg-striphint">{T("sum.bar_is_day")}{escape(note_hint)}</div>'
             f"{note_html}"
             "</div>"
         )
@@ -340,30 +341,30 @@ def render_inner(facts: dict) -> str:
         share_pct = _pct(share_n, 0)
         blocks.append(
             '<div class="mg-tile">'
-            '<div class="mg-k">Mest besøkte side</div>'
+            f'<div class="mg-k">{T("sum.k.top_page")}</div>'
             f'<div class="mg-title">{escape(str(top_page["path"]))}</div>'
-            f'<div class="mg-stat"><b>{_n(top_page["pageviews"])}</b> sidevisninger</div>'
+            f'<div class="mg-stat"><b>{_n(top_page["pageviews"])}</b> {T("sum.u.pageviews")}</div>'
             '<div class="mg-share">'
-            f'<div class="mg-track" role="img" aria-label="{escape(share_pct)} av trafikken">'
+            f'<div class="mg-track" role="img" aria-label="{escape(T("sum.of_traffic", share=share_pct))}">'
             f'<span style="width:{max(2.0, min(share_n, 100)):.1f}%"></span></div>'
-            f'<span class="mg-share-val">{escape(share_pct)} av trafikken</span>'
+            f'<span class="mg-share-val">{escape(T("sum.of_traffic", share=share_pct))}</span>'
             "</div></div>"
         )
 
     top_src = facts.get("top_source")
     if top_src:
-        label = "Direkte" if top_src["src"] == "direkte" else str(top_src["src"])
+        label = T("conv.direct") if top_src["src"] == "direkte" else _shown(top_src["src"])
         share_n = round(float(top_src.get("share") or 0), 1)
         share_pct = _pct(share_n, 0)
         blocks.append(
             '<div class="mg-tile">'
-            '<div class="mg-k">Største kilde</div>'
+            f'<div class="mg-k">{T("sum.k.top_source")}</div>'
             f'<div class="mg-title">{escape(label)}</div>'
-            f'<div class="mg-stat"><b>{_n(top_src["pageviews"])}</b> sidevisninger</div>'
+            f'<div class="mg-stat"><b>{_n(top_src["pageviews"])}</b> {T("sum.u.pageviews")}</div>'
             '<div class="mg-share">'
-            f'<div class="mg-track" role="img" aria-label="{escape(share_pct)} av sidevisningene">'
+            f'<div class="mg-track" role="img" aria-label="{escape(T("sum.of_views", share=share_pct))}">'
             f'<span style="width:{max(2.0, min(share_n, 100)):.1f}%"></span></div>'
-            f'<span class="mg-share-val">{escape(share_pct)} av sidevisningene</span>'
+            f'<span class="mg-share-val">{escape(T("sum.of_views", share=share_pct))}</span>'
             "</div></div>"
         )
 
@@ -381,13 +382,13 @@ def render_inner(facts: dict) -> str:
                 f'<div class="mg-goal{zero}">'
                 '<div class="mg-goal-head">'
                 f'<span class="mg-goal-name">{escape(str(g["name"]))}</span>{chip}</div>'
-                f'<div class="mg-goal-meta"><b>{_n(g["completions"])}</b> fullført · '
-                f"{escape(_pct(rate, 1))} av besøkende</div>"
+                f'<div class="mg-goal-meta"><b>{_n(g["completions"])}</b> {T("sum.completed")} · '
+                f"{escape(T('sum.of_visitors', share=_pct(rate, 1)))}</div>"
                 f'<div class="mg-track"><span style="width:{width:.1f}%"></span></div>'
                 "</div>"
             )
         singles.append(
-            '<div class="mg-tile"><div class="mg-k">Mål</div>' + "".join(rows) + "</div>"
+            f'<div class="mg-tile"><div class="mg-k">{T("sum.k.goals")}</div>' + "".join(rows) + "</div>"
         )
 
     ec = facts.get("ecommerce")
@@ -397,32 +398,31 @@ def render_inner(facts: dict) -> str:
         now_orders = int(orders.get("now") or 0)
         if now_orders == 0 and int(orders.get("prev") or 0) > 0:
             body = (
-                '<div class="mg-empty">Ingen ordrer (forrige periode: '
-                f'{_n(orders["prev"])}).</div>'
+                f'<div class="mg-empty">{T("sum.no_orders", n=_n(orders["prev"]))}</div>'
             )
         else:
-            word = "Ordre" if now_orders == 1 else "Ordrer"
+            word = T("sum.order_cap") if now_orders == 1 else T("sum.orders_cap")
             top_p = ""
             if ec.get("top_product") and now_orders:
                 tp = ec["top_product"]
                 top_p = (
-                    '<div class="mg-sub">Mest solgte: <b>'
-                    f'{escape(str(tp["name"]))}</b> · {_n(tp["qty"])} stk · '
+                    f'<div class="mg-sub">{T("sum.best_seller_label")} <b>'
+                    f'{escape(str(tp["name"]))}</b> · {_n(tp["qty"])} {T("sum.pcs")} · '
                     f'{escape(_kr(tp["revenue_cents"], cur))}</div>'
                 )
             body = (
                 '<div class="mg-facts">'
                 f'<div class="mg-fact"><span>{word}</span><b>{_n(now_orders)}</b>'
                 f"{_chip_from_stat(orders)}</div>"
-                f'<div class="mg-fact"><span>Omsetning</span><b>{escape(_kr(rev["now"], cur))}</b>'
+                f'<div class="mg-fact"><span>{T("sum.k.revenue")}</span><b>{escape(_kr(rev["now"], cur))}</b>'
                 f"{_chip_from_stat(rev)}</div>"
-                f'<div class="mg-fact"><span>Snittordre</span><b>{escape(_kr(aov["now"], cur))}</b>'
+                f'<div class="mg-fact"><span>{T("sum.k.aov")}</span><b>{escape(_kr(aov["now"], cur))}</b>'
                 f"{_chip_from_stat(aov)}</div>"
                 "</div>"
                 f"{top_p}"
             )
         singles.append(
-            '<div class="mg-tile"><div class="mg-k">E-handel</div>' + body + "</div>"
+            f'<div class="mg-tile"><div class="mg-k">{T("sum.k.ecom")}</div>' + body + "</div>"
         )
 
     se = facts.get("search")
@@ -433,41 +433,41 @@ def render_inner(facts: dict) -> str:
             pos = g["position"]["now"]
             pos_html = ""
             if pos is not None:
-                pos_html = f'<div class="mg-sub">Snittposisjon {escape(_dec(pos, 1))}'
+                pos_html = f'<div class="mg-sub">{T("sum.avg_position")} {escape(_dec(pos, 1))}'
                 if g["position"]["prev"] is not None:
                     pos_html += (
-                        f' <span class="mg-muted">(mot {escape(_dec(g["position"]["prev"], 1))})</span>'
+                        f' <span class="mg-muted">{T("sum.against", value=escape(_dec(g["position"]["prev"], 1))).strip()}</span>'
                     )
                 pos_html += "</div>"
             extras = []
             if se["bing"]["clicks"]["now"] or se["bing"]["impressions"]["now"]:
-                extras.append(f'Bing: {_n(se["bing"]["clicks"]["now"])} klikk')
+                extras.append(f'Bing: {_n(se["bing"]["clicks"]["now"])} {T("sum.clicks")}')
             if se["gmc"]["clicks"]["now"] or se["gmc"]["impressions"]["now"]:
-                extras.append(f'Google Shopping: {_n(se["gmc"]["clicks"]["now"])} klikk')
+                extras.append(f'Google Shopping: {_n(se["gmc"]["clicks"]["now"])} {T("sum.clicks")}')
             extra_html = (
                 f'<div class="mg-sub mg-muted">{escape(" · ".join(extras))}</div>'
                 if extras
                 else ""
             )
             srows.append(
-                '<div class="mg-srow"><div class="mg-srow-l">Google-søk '
-                '<span class="mg-muted">(t.o.m. i forgårs)</span></div>'
+                f'<div class="mg-srow"><div class="mg-srow-l">{T("sum.google_tile")} '
+                f'<span class="mg-muted">{T("sum.until")}</span></div>'
                 '<div class="mg-srow-f">'
-                f'<span><b>{_n(g["clicks"]["now"])}</b> klikk {_chip_from_stat(g["clicks"])}</span>'
-                f'<span><b>{_n(g["impressions"]["now"])}</b> visninger {_chip_from_stat(g["impressions"])}</span>'
+                f'<span><b>{_n(g["clicks"]["now"])}</b> {T("sum.clicks")} {_chip_from_stat(g["clicks"])}</span>'
+                f'<span><b>{_n(g["impressions"]["now"])}</b> {T("sum.views")} {_chip_from_stat(g["impressions"])}</span>'
                 f"</div>{pos_html}{extra_html}</div>"
             )
         ai = se["ai"]
         if int(ai.get("now") or 0) or int(ai.get("prev") or 0):
             srows.append(
-                '<div class="mg-srow"><div class="mg-srow-l">Besøk fra KI-assistenter</div>'
+                f'<div class="mg-srow"><div class="mg-srow-l">{T("sum.ai_visits")}</div>'
                 '<div class="mg-srow-f">'
-                f'<span><b>{_n(ai["now"])}</b> besøkende {_chip_from_stat(ai)}</span>'
+                f'<span><b>{_n(ai["now"])}</b> {T("sum.u.visitors")} {_chip_from_stat(ai)}</span>'
                 "</div></div>"
             )
         if srows:
             singles.append(
-                '<div class="mg-tile"><div class="mg-k">Søk og KI</div>'
+                f'<div class="mg-tile"><div class="mg-k">{T("search.h3")}</div>'
                 + "".join(srows)
                 + "</div>"
             )
@@ -479,10 +479,10 @@ def render_inner(facts: dict) -> str:
             for n in notes[:3]
         )
         more = (
-            f'<div class="mg-sub mg-muted">+{len(notes) - 3} til</div>' if len(notes) > 3 else ""
+            f'<div class="mg-sub mg-muted">{T("sum.more", a=len(notes) - 3)}</div>' if len(notes) > 3 else ""
         )
         singles.append(
-            '<div class="mg-tile"><div class="mg-k">Merknader i perioden</div>'
+            f'<div class="mg-tile"><div class="mg-k">{T("sum.k.notes")}</div>'
             + nrows
             + more
             + "</div>"
@@ -497,7 +497,7 @@ def render_inner(facts: dict) -> str:
             blocks.append(singles[i].replace('class="mg-tile"', 'class="mg-tile mg-span2"', 1))
 
     changes = facts.get("changes") or {}
-    dim_names = {"page": "Side", "source": "Kilde", "campaign": "Kampanje", "device": "Enhet"}
+    dim_names = {d: T(f"sum.dim.{d}") for d in _DIM_ORDER}
     movers: list[dict] = []
     for dim in _DIM_ORDER:
         for r in (changes.get(dim) or [])[:3]:
@@ -511,12 +511,12 @@ def render_inner(facts: dict) -> str:
             })
     for r in (changes.get("queries") or [])[:3]:
         movers.append({
-            "dim": "Søkeord",
-            "label": f'«{r["k"]}»',
-            "num": f"{_n(r['prev_clicks'])} → {_n(r['clicks'])} klikk",
+            "dim": T("search.th_query"),
+            "label": T("sum.quoted", text=r["k"]),
+            "num": f"{_n(r['prev_clicks'])} → {_n(r['clicks'])} " + T("sum.clicks"),
             "diff": int(r["diff"]),
             "prev": int(r["prev_clicks"]),
-            "unit": "klikk",
+            "unit": T("sum.clicks"),
         })
     if movers:
         max_abs = max(abs(m["diff"]) for m in movers) or 1
@@ -530,26 +530,24 @@ def render_inner(facts: dict) -> str:
                 f'<span class="mg-mv-key" title="{escape(m["label"])}">{escape(m["label"])}</span>'
                 f'<span class="mg-mv-num">{escape(m["num"])}</span>'
                 f'{_chip_from_diff(m["diff"], m["prev"], m["unit"])}'
-                f'<span class="mg-mv-bar" title="endring: {escape(_signed(m["diff"]))}">'
+                f'<span class="mg-mv-bar" title="{T("sum.change_title", diff=escape(_signed(m["diff"])))}">'
                 f'<i class="{cls}" style="width:{w:.1f}%"></i></span>'
                 "</div>"
             )
         changes_html = '<div class="mg-movers">' + "".join(mrows) + "</div>"
     else:
         changes_html = (
-            '<p class="mg-empty-line">Ingen sider, kilder, kampanjer eller enheter endret seg '
-            f"over terskelen (minst {MOVER_MIN_ABS} besøkende og {round(MOVER_MIN_PCT)} %) "
-            "mot forrige periode.</p>"
+            f"<p class=\"mg-empty-line\">{T('sum.nothing_moved', visitors=MOVER_MIN_ABS, pct=round(MOVER_MIN_PCT))}</p>"
         )
 
     return (
         '<div class="mg">'
-        '<div class="mg-head"><h3>Sammendrag</h3>'
-        f'<span class="mg-period">{escape(period)} · mot forrige periode</span></div>'
+        f'<div class="mg-head"><h3>{T("sum.h")}</h3>'
+        f'<span class="mg-period">{escape(period)} · {T("delta.vs")}</span></div>'
         f'<div class="mg-grid">{"".join(blocks)}</div>'
-        '<div class="mg-changes"><h3>Hva endret seg?</h3>'
+        f'<div class="mg-changes"><h3>{T("sum.changed_h")}</h3>'
         f"{changes_html}</div>"
-        f'<p class="hint" style="margin:.65rem 0 0">{escape(_THRESHOLD_NOTE)} {escape(_COUNT_NOTE)}</p>'
+        f'<p class="hint" style="margin:.65rem 0 0">{escape(_threshold_note())} {escape(T("sum.count_note"))}</p>'
         "</div>"
     )
 
@@ -559,26 +557,26 @@ def _chip_from_stat(stat: dict) -> str:
     phrase = _change_phrase(stat)
     if not phrase:
         return ""
-    if phrase == "uendret":
-        return '<span class="chip flat">uendret</span>'
-    if phrase == "ny":
-        return '<span class="chip up" title="ingen trafikk i forrige periode">▲ ny</span>'
+    if phrase == T("sum.unchanged"):
+        return f'<span class="chip flat">{phrase}</span>'
+    if phrase == T("sum.new"):
+        return f'<span class="chip up" title="{T("sum.no_prev_traffic")}">▲ {phrase}</span>'
     up = not phrase.startswith("−") and not phrase.startswith("-")
     cls, arrow = ("up", "▲") if up else ("down", "▼")
     return (
-        f'<span class="chip {cls}" title="mot forrige periode: {int(stat.get("prev") or 0)}">'
+        f'<span class="chip {cls}" title="{T("delta.vs")}: {int(stat.get("prev") or 0)}">'
         f"{arrow} {escape(phrase)}</span>"
     )
 
 
 def _chip_from_diff(diff: int, prev: int, unit: str = "") -> str:
     if diff == 0:
-        return '<span class="chip flat">uendret</span>'
+        return f'<span class="chip flat">{T("sum.unchanged")}</span>'
     up = diff > 0
     cls, arrow = ("up", "▲") if up else ("down", "▼")
     tail = f" {escape(unit)}" if unit else ""
     return (
-        f'<span class="chip {cls}" title="mot forrige periode: {int(prev)}">'
+        f'<span class="chip {cls}" title="{T("delta.vs")}: {int(prev)}">'
         f"{arrow} {escape(_signed(diff))}{tail}</span>"
     )
 
@@ -604,7 +602,7 @@ def _day_strip(series: list[dict], notes: list[dict], peak_day: str | None) -> s
     )
     parts = [
         f'<svg class="mg-strip" viewBox="0 0 {W} {H}" role="img" '
-        'aria-label="Unike besøkende per dag i perioden; toppen og merknadsdager er markert">'
+        f'aria-label="{T("sum.strip_aria")}">'
     ]
     for i, b in enumerate(series):
         v = int(b.get("visitors") or 0)
@@ -612,7 +610,7 @@ def _day_strip(series: list[dict], notes: list[dict], peak_day: str | None) -> s
         h = (base - top) * (v / peak_val) if v else 0.0
         x = 4 + i * slot + (slot - bw) / 2
         y = base - h
-        label = f"{_dmy(d)}: {_n(v)} unike besøkende"
+        label = T("sum.day_label", date=_dmy(d), n=_n(v))
         if i == peak_idx or v:
             cls = "mg-b peak" if i == peak_idx else "mg-b"
             parts.append(
@@ -624,7 +622,7 @@ def _day_strip(series: list[dict], notes: list[dict], peak_day: str | None) -> s
             note = note_days[d]
             parts.append(
                 f'<circle class="mg-nd" cx="{x + bw / 2:.1f}" cy="{H - 4.2}" r="2.4">'
-                f"<title>Merknad {escape(_dmy(d))}: {escape(str(note.get('text') or ''))}</title>"
+                f"<title>{T('sum.note_title', date=escape(_dmy(d)), text=escape(str(note.get('text') or '')))}</title>"
                 "</circle>"
             )
     parts.append("</svg>")
@@ -633,15 +631,15 @@ def _day_strip(series: list[dict], notes: list[dict], peak_day: str | None) -> s
 
 def render_text(domain: str, facts: dict) -> str:
     """Plain-text version for the weekly email / report text."""
-    phrase = PERIOD_PHRASE.get(int(facts.get("days") or 7), f"siste {facts.get('days')} dager")
-    lines = [f"Sporløs-sammendrag for {domain} ({phrase}):"]
+    phrase = _period_phrase(int(facts.get("days") or 7))
+    lines = [T("sum.mail_head", domain=domain, period=phrase)]
     lines += [f"• {b}" for b in bullets(facts)]
     ch = change_bullets(facts.get("changes") or {})
     if ch:
-        lines.append("Hva endret seg?")
+        lines.append(T("sum.changed_h"))
         lines += [f"• {b}" for b in ch]
-        lines.append(_THRESHOLD_NOTE)
-    lines.append(_COUNT_NOTE)
+        lines.append(_threshold_note())
+    lines.append(T("sum.count_note"))
     return "\n".join(lines)
 
 
