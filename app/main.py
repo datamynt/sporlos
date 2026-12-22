@@ -6068,8 +6068,8 @@ def dashboard(request):
         if expired:
             trial = (
                 '<p style="background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;'
-                'font-size:.9rem"><b>Prøveperioden er utløpt.</b> Tallene dine samles fortsatt '
-                "(vi kaster aldri data) — velg en plan under for å fortsette.</p>"
+                'font-size:.9rem"><b>Prøveperioden er utløpt.</b> Tallene dine samles fortsatt. '
+                "Velg en plan under for å beholde kontoen.</p>"
             )
         elif plan == "trial" and tenant.get("trial_ends_at"):
             trial = (

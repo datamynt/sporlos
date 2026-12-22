@@ -161,7 +161,7 @@ def send_overage_alerts() -> tuple[int, int]:
         body = (
             "Hei,\n\nGratulerer, nettstedene dine vokser! Du har passert planens "
             f"{fmt(pv_lim)} visninger denne måneden ({fmt(usage['pageviews'])} så langt).\n\n"
-            "Alt måles fortsatt som før, og vi kaster aldri data. Men vurder gjerne "
+            "Alt måles fortsatt som før. Men vurder gjerne "
             f"å oppgradere, så planen passer trafikken:\n{_base()}/app\n\n"
             f"Vil du ikke ha slike varsler? Meld deg av her:\n{unsub}\n\nSporløs"
         )
