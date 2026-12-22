@@ -4941,7 +4941,7 @@ def _ecom_html(site_id, days, *, always=False):
         other_orders = ec["orders"] - orders
         if other_orders:
             tables += (
-                _t('ecom.other_currencies', a=other_orders)
+                _t('ecom.other_currency_one' if other_orders == 1 else 'ecom.other_currencies', a=other_orders)
             )
         body = stat + tables
     else:
@@ -5052,8 +5052,9 @@ def _verify_table(rollups, public_id=None):
                 f' <a href="/proof?site={escape(public_id)}&day={day}" title="{_t('verify.proof_title')}" '
                 f'style="font-size:.72rem">{_t('verify.proof_link')}</a>'
             )
+        # «22 Dec 2026» is cut off in this narrow column on a phone, and the table only holds 14 days.
         rows.append(
-            f"<tr><td>{escape(i18n.en_date(day) if i18n.english() else day)}</td><td>{_fmt_n(r['visitors'])}</td><td>{_fmt_n(r['pageviews'])}</td>"
+            f"<tr><td>{escape(_short_date(day) if i18n.english() else day)}</td><td>{_fmt_n(r['visitors'])}</td><td>{_fmt_n(r['pageviews'])}</td>"
             f'<td style="font-family:monospace;font-size:.72rem;color:var(--muted)">'
             f"{escape((r['rollup_hash'] or '')[:12])}…{proof_link}</td>"
             f"<td>{status}</td></tr>"

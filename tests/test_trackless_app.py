@@ -26,7 +26,7 @@ os.environ.pop("DATABASE_URL", None)
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from app import brand, mailer, main, notify, store  # noqa: E402
+from app import brand, i18n, i18n_app, mailer, main, notify, store  # noqa: E402
 from tests.isolation import isolate_module  # noqa: E402
 
 SENT: list[tuple[str, str, str, str]] = []  # (brand name, to, subject, body)
@@ -42,6 +42,7 @@ _NORWEGIAN = re.compile(
     "samtykke|sporingskoden|forankret|Sporløs"
     r")(?![\w\-/(=])", re.I)
 _LETTERS = re.compile(r"\S*[æøåÆØÅ]\S*")
+_PLACEHOLDER = re.compile(r"(?<!\{)\{(\w+)[^{}]*\}(?!\})")
 # «øre» is the name of the minor unit of NOK.
 _ALLOWED_LETTERS = {"øre", "øre/cent:"}
 
@@ -113,6 +114,19 @@ class TracklessAccountTest(_Norwegian):
                      "/betal?plan=vekst", "/betal/faktura?plan=vekst", "/utviklere"):
             with self.subTest(path=path):
                 self.assert_page(self.c, path)
+
+    def test_robot_section_has_its_heading_in_both_fronts(self):
+        for host, heading in (("trackless.digital", "Robots and AI agents"), ("sporlos.no", "Roboter og KI-agenter")):
+            with self.subTest(host=host), brand.use(brand.host_brand(host)):
+                self.assertIn(f"<h3 id=roboter>{heading}</h3>", i18n.T("bots.hint", a=i18n.T("bots.h3"), b=""))
+
+    def test_both_languages_fill_the_same_placeholders(self):
+        # A placeholder missing from one language drops a heading or a number without an error.
+        drops_on_purpose = {"bots.none", "site.no_visits"}  # the English sentence says «this period»
+        for key, (no, en) in i18n_app.TEXT.items():
+            if key not in drops_on_purpose:
+                with self.subTest(key=key):
+                    self.assertEqual(sorted(_PLACEHOLDER.findall(no)), sorted(_PLACEHOLDER.findall(en)))
 
     def test_install_snippet_points_to_trackless(self):
         html = self.c.get(f"/app?site={self.site}").text

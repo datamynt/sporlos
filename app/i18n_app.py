@@ -429,7 +429,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "bots.h3": ("Roboter og KI-agenter", "Robots and AI agents"),
     "bots.hint": (
         "<h3 id=roboter>{a}</h3><p class=hint>Trafikk som ikke er mennesker: søkemotorer, KI-crawlere, KI-agenter, lenkeforhåndsvisninger og skript. Telles ikke med i besøkstallene over. Roboter telles i treff, ikke som unike besøkende.{b}</p>",
-        "<p class=hint>Traffic that is not people: search engines, AI crawlers, AI agents, link previews and scripts. Not counted in the visitor numbers above. Robots are counted as hits, not as unique visitors.{a}</p>"),
+        "<h3 id=roboter>{a}</h3><p class=hint>Traffic that is not people: search engines, AI crawlers, AI agents, link previews and scripts. Not counted in the visitor numbers above. Robots are counted as hits, not as unique visitors.{b}</p>"),
     "bots.caveat": (
         "<p style=\"color:var(--muted);font-size:.78rem;margin:.7rem 0 0\">Forbehold: Sporløs ser bare roboter som kjører JavaScript. De fleste KI-crawlere gjør ikke det, så de er undertalt her. Måling på serversiden ville ha fanget alle.</p>",
         "<p style=\"color:var(--muted);font-size:.78rem;margin:.7rem 0 0\">Note: Trackless only sees robots that run JavaScript. Most AI crawlers do not, so they are undercounted here. Measuring on the server would catch them all.</p>"),
@@ -499,7 +499,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "ecom.revenue": ("omsetning", "revenue"),
     "ecom.orders": ("ordrer", "orders"),
     "ecom.aov": ("snittordre", "average order"),
-    "ecom.th_method": ("Betalingsmåte", "Payment method"),
+    "ecom.th_method": ("Betalingsmåte", "Payment"),
     "ecom.th_orders": ("Ordrer", "Orders"),
     "ecom.th_revenue": ("Omsetning", "Revenue"),
     "ecom.th_product": ("Produkt", "Product"),
@@ -509,6 +509,9 @@ TEXT: dict[str, tuple[str, str]] = {
     "ecom.source_note": (
         "<p style=\"color:var(--muted);font-size:.78rem;margin:.4rem 0 0\">Kilde er besøkerens første kilde samme døgn (UTC). Besøks-hashen byttes ved midnatt, så et kjøp kobles aldri til en kilde fra et annet døgn.</p>",
         "<p style=\"color:var(--muted);font-size:.78rem;margin:.4rem 0 0\">Source is the visitor’s first source on the same day (UTC). The visit hash changes at midnight, so a purchase is never linked to a source from another day.</p>"),
+    "ecom.other_currency_one": (
+        '<p style="color:var(--muted);font-size:.8rem">+ {a} ordrer i andre valutaer — full liste i API-et.</p>',
+        '<p style="color:var(--muted);font-size:.8rem">+ {a} order in another currency. The API has the full list.</p>'),
     "ecom.other_currencies": (
         "<p style=\"color:var(--muted);font-size:.8rem\">+ {a} ordrer i andre valutaer — full liste i API-et.</p>",
         "<p style=\"color:var(--muted);font-size:.8rem\">+ {a} orders in other currencies. The API has the full list.</p>"),
@@ -580,7 +583,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "<h3>Mål</h3><p class=hint>Et mål teller besøkende som når noe du bryr deg om: en side (f.eks. <code>/takk</code>) eller en hendelse (f.eks. <code>signup</code>). Andel er hvor stor del av de besøkende i perioden som nådde målet.</p>",
         "<h3>Goals</h3><p class=hint>A goal counts visitors who reach something you care about: a page (e.g. <code>/thank-you</code>) or an event (e.g. <code>signup</code>). Share is how many of the visitors in the period reached the goal.</p>"),
     "goals.th_goal": ("Mål", "Goal"),
-    "goals.th_done": ("Fullført", "Completed"),
+    "goals.th_done": ("Fullført", "Done"),
     "goals.empty": ("ingen mål enda", "no goals yet"),
     # ── gsc ───────────────────────────────────────────────────────────────────
     "gsc.ok": (
@@ -672,12 +675,12 @@ TEXT: dict[str, tuple[str, str]] = {
         "Your sites are growing: you have passed your plan’s page views"),
     "mail.overage.body": (
         "Hei,\n\nGratulerer, nettstedene dine vokser! Du har passert planens {limit} visninger denne måneden ({used} så langt).\n\nAlt måles fortsatt som før, og vi kaster aldri data. Men vurder gjerne å oppgradere, så planen passer trafikken:\n{link}\n\nVil du ikke ha slike varsler? Meld deg av her:\n{unsubscribe}\n\nSporløs",
-        "Hi,\n\nCongratulations, your sites are growing! You have passed your plan’s {limit} page views this month ({used} so far).\n\nEverything is still measured as before, and we never throw data away. Do consider upgrading, so the plan fits the traffic:\n{link}\n\nDo you not want notices like this? Unsubscribe here:\n{unsubscribe}\n\nTrackless"),
+        "Hi,\n\nCongratulations, your sites are growing! You have passed your plan’s {limit} page views this month ({used} so far).\n\nEverything is still measured as before, and we never throw data away. Do consider upgrading, so the plan fits the traffic:\n{link}\n\nDon’t want notices like this? Unsubscribe here:\n{unsubscribe}\n\nTrackless"),
     "mail.weekly.see": ("Se tallene: {link}", "See the numbers: {link}"),
     "mail.weekly.subject": ("Din uke på Sporløs", "Your week on Trackless"),
     "mail.weekly.body": (
         "Hei,\n\n{blocks}\n\nSe full statistikk: {link}\n\nVil du ikke ha ukerapport? Meld av her:\n{unsubscribe}\n\nSporløs",
-        "Hi,\n\n{blocks}\n\nSee all statistics: {link}\n\nDo you not want the weekly report? Unsubscribe here:\n{unsubscribe}\n\nTrackless"),
+        "Hi,\n\n{blocks}\n\nSee all statistics: {link}\n\nDon’t want the weekly report? Unsubscribe here:\n{unsubscribe}\n\nTrackless"),
     # ── notes ─────────────────────────────────────────────────────────────────
     "notes.added": ("Merknaden er lagt til.", "The note is added."),
     "notes.deleted": ("Merknaden er slettet.", "The note is deleted."),
@@ -772,7 +775,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "search.impressions": ("visninger i søk", "search impressions"),
     "search.position": ("snittposisjon", "average position"),
     "search.ai_visits": ("besøk fra KI-assistenter", "visits from AI assistants"),
-    "search.th_query": ("Søkeord", "Search term"),
+    "search.th_query": ("Søkeord", "Term"),
     "search.th_clicks": ("Klikk", "Clicks"),
     "search.th_views": ("Visn.", "Impr."),
     "search.th_pos": ("Pos.", "Pos."),
@@ -786,7 +789,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "search.h3": ("Søk og KI", "Search and AI"),
     "search.ai_visits_cap": ("Besøk fra KI-assistenter: ", "Visits from AI assistants: "),
     "search.link": ("Søk og KI →", "Search and AI →"),
-    "search.th_pages": ("Sider fra søk", "Pages from search"),
+    "search.th_pages": ("Sider fra søk", "Page"),
     "search.other": (
         "{engine}: <b>{clicks}</b> klikk · {views} visninger.",
         "{engine}: <b>{clicks}</b> clicks · {views} impressions."),
@@ -828,7 +831,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "shell.404.title": ("Fant ikke siden", "Page not found"),
     "shell.404.body": (
         "<h1>Fant ikke siden</h1><p class=muted>Lenken er feil, eller siden er flyttet.</p><p class=muted><a href=\"/\">Til forsiden</a> · <a href=\"/blogg\">Blogg</a> · <a href=\"/demo\">Demo</a></p>",
-        "<h1>Page not found</h1><p class=muted>The link is wrong, or the page has moved.</p><p class=muted><a href=\"/\">Go to the front page</a></p>"),
+        "<h1>Page not found</h1><p class=muted>The link is wrong, or the page has moved.</p><p class=muted><a href=\"/\">Go to the front page</a> · <a href=\"/demo\">Demo</a></p>"),
     "shell.thanks.bought": (
         "<h1>Takk for kjøpet!</h1><p class=muted>Planen og alt om betalingen finner du i dashbordet.</p>",
         "<h1>Thank you for your purchase!</h1><p class=muted>You find your plan and everything about the payment on the dashboard.</p>"),
@@ -893,8 +896,11 @@ TEXT: dict[str, tuple[str, str]] = {
     "sum.pageviews": ("Sidevisninger", "Page views"),
     "sum.visits": ("Besøk", "Visits"),
     "sum.bounce": ("Fluktfrekvens: {a}", "Bounce rate: {a}"),
-    "sum.bounce_prev": (" (mot {a} forrige periode)", " (against {a} the previous period)"),
+    "sum.bounce_prev": (" (mot {a} forrige periode)", " ({a} in the previous period)"),
     "sum.depth": (". Sider per besøk: {a}.", ". Pages per visit: {a}."),
+    "sum.best_day_one": (
+        'Travleste dag: {day} — {views} sidevisninger, {visitors} unike.',
+        'Busiest day: {day}, {views} page view, {visitors} unique.'),
     "sum.best_day": (
         "Travleste dag: {day} — {views} sidevisninger, {visitors} unike.",
         "Busiest day: {day}, {views} page views, {visitors} unique."),
@@ -908,7 +914,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "sum.goal": (
         "Mål «{name}»: {n} fullført ({rate} av besøkende)",
         "Goal “{name}”: {n} completed ({rate} of visitors)"),
-    "sum.goal_diff": (", {diff} mot forrige periode", ", {diff} against the previous period"),
+    "sum.goal_diff": (", {diff} mot forrige periode", ", {diff} compared with the previous period"),
     "sum.ecom_none": (
         "E-handel: ingen ordrer (forrige periode: {a}).",
         "E-commerce: no orders (previous period: {a})."),
@@ -924,7 +930,8 @@ TEXT: dict[str, tuple[str, str]] = {
     "sum.clicks": ("klikk", "clicks"),
     "sum.views": ("visninger", "impressions"),
     "sum.position": ("; snittposisjon {pos}", ", average position {pos}"),
-    "sum.against": (" (mot {value})", " (against {value})"),
+    "sum.dim_query": ("Søkeord", "Search term"),
+    "sum.against": (" (mot {value})", " (previous period: {value})"),
     "sum.ai_visits": ("Besøk fra KI-assistenter", "Visits from AI assistants"),
     "sum.notes": ("Merknader i perioden: {notes}.", "Notes in this period: {notes}."),
     "sum.query_move": ("«{query}» {diff} klikk ({prev} → {now})", "“{query}” {diff} clicks ({prev} → {now})"),
@@ -974,7 +981,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "sum.change_title": ("endring: {diff}", "change: {diff}"),
     "sum.nothing_moved": (
         "Ingen sider, kilder, kampanjer eller enheter endret seg over terskelen (minst {visitors} besøkende og {pct} %) mot forrige periode.",
-        "No pages, sources, campaigns or devices changed more than the threshold (at least {visitors} visitors and {pct}%) against the previous period."),
+        "No pages, sources, campaigns or devices changed more than the threshold (at least {visitors} visitors and {pct}%) compared with the previous period."),
     "sum.no_prev_traffic": ("ingen trafikk i forrige periode", "no traffic in the previous period"),
     "sum.strip_aria": (
         "Unike besøkende per dag i perioden; toppen og merknadsdager er markert",

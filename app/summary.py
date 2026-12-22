@@ -157,7 +157,8 @@ def bullets(facts: dict) -> list[str]:
     best = facts.get("best_day")
     if days > 1 and best:
         line = (
-            T("sum.best_day", day=_long_date(best['day']), views=_n(best['pageviews']),
+            T("sum.best_day_one" if best['pageviews'] == 1 else "sum.best_day",
+              day=_long_date(best['day']), views=_n(best['pageviews']),
               visitors=_n(best['visitors']))
         )
         same_day = [n for n in (facts.get("notes") or []) if n["day"] == best["day"]]
@@ -511,7 +512,7 @@ def render_inner(facts: dict) -> str:
             })
     for r in (changes.get("queries") or [])[:3]:
         movers.append({
-            "dim": T("search.th_query"),
+            "dim": T("sum.dim_query"),
             "label": T("sum.quoted", text=r["k"]),
             "num": f"{_n(r['prev_clicks'])} → {_n(r['clicks'])} " + T("sum.clicks"),
             "diff": int(r["diff"]),
