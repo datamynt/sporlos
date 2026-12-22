@@ -45,7 +45,7 @@ from starlette.responses import (
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from app import api, assist, blogg, botcount, burst, dpa, icons, innlogg, insights, mailer, notify, pricing, store, summary, vipps
+from app import api, apidocs_en, assist, blogg, botcount, burst, dpa, icons, innlogg, insights, mailer, notify, pricing, store, summary, vipps
 from app import brand as brands
 from app import i18n
 from app import landing as trackless_landing
@@ -58,7 +58,9 @@ from app.pathmask import mask_label, mask_path
 from app.privacy import client_ip, truncate_ip, visitor_hash
 from app.useragent import (
     BOT_CLASS_SHORT,
+    BOT_CLASS_SHORT_EN,
     BOT_CLASSES,
+    BOT_CLASSES_EN,
     bot_match,
     classify_ua,
     is_named_agent,
@@ -74,6 +76,28 @@ _DOMAIN = os.environ.get("SPORLOS_DOMAIN", "")
 PUBLIC_BASE = f"https://{_DOMAIN}" if _DOMAIN and "FYLL" not in _DOMAIN else "http://localhost:8000"
 
 log = logging.getLogger("sporlos")
+
+_t = i18n.T  # text in the language of the request's brand
+_tn = i18n.TN  # the same, with a singular form for an English count of one
+
+
+def _base() -> str:
+    """Public address for links made in this request (mails, payment and login returns)."""
+    return brands.base_url(PUBLIC_BASE)
+
+
+class BrandMiddleware:
+    """Makes the Host header's brand the current one for everything the request renders."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+        host = next((v.decode("latin-1") for k, v in scope["headers"] if k == b"host"), "")
+        with brands.use(brands.host_brand(host)):
+            await self.app(scope, receive, send)
 
 # Why an ingest event was dropped. The app configures no logging, so INFO from the
 # "sporlos" logger never reaches `docker logs`; this logger has its own stdout
@@ -212,16 +236,15 @@ a.sso-link svg,#konto .fine svg{width:16px;height:16px;vertical-align:-3px}
 
 # Shown wherever an account can be created. Creating the account is the acceptance
 # (the databehandleravtale is electronic, GDPR art. 28 nr. 9); the version is stored.
-_ACCEPT_TERMS = (
-    '<p class=fine style="margin:.8rem 0 0;font-size:.8rem">Ved å opprette konto godtar du '
-    '<a href="/vilkar">salgsbetingelsene</a> og <a href="/databehandleravtale">databehandleravtalen</a>.</p>'
-)
-# On /login the Google/Microsoft buttons create an account only the first time.
-_ACCEPT_TERMS_LOGIN = (
-    '<p class=fine style="margin:.8rem 0 0;font-size:.8rem">Første gang med Google eller Microsoft? '
-    'Da oppretter vi en konto, og du godtar <a href="/vilkar">salgsbetingelsene</a> og '
-    '<a href="/databehandleravtale">databehandleravtalen</a>.</p>'
-)
+def _accept_terms(on_login: bool = False) -> str:
+    text = (
+        _t('auth.accept_terms')
+    )
+    if on_login:  # On /login the Google/Microsoft buttons create an account only the first time.
+        text = (
+            _t('auth.accept_terms_login')
+        )
+    return f'<p class=fine style="margin:.8rem 0 0;font-size:.8rem">{text}</p>'
 
 
 def _sso_buttons(plan: str = "", accept_terms: bool = True, on_login: bool = False) -> str:
@@ -232,19 +255,19 @@ def _sso_buttons(plan: str = "", accept_terms: bool = True, on_login: bool = Fal
     q = f"?plan={plan}" if plan in _PLAN_LABELS else ""
     links = "".join(
         f'<a class=sso-btn href="/auth/sso/start/{p}{q}">{_SSO_ICONS[p]}'
-        f"<span>Fortsett med {innlogg.LABELS[p]}</span></a>"
+        f"<span>{_t('auth.continue_with_word')}{innlogg.LABELS[p]}</span></a>"
         for p in providers
     )
-    terms = (_ACCEPT_TERMS_LOGIN if on_login else _ACCEPT_TERMS) if accept_terms else ""
-    return f'<div class=sso><div class=sso-or>eller</div>{links}{terms}</div>'
+    terms = _accept_terms(on_login) if accept_terms else ""
+    return f'<div class=sso><div class=sso-or>{_t('auth.or')}</div>{links}{terms}</div>'
 
 
 # Messages for /login?sso=… (the flow redirects there on anything but success).
 _SSO_MESSAGES = {
-    "feil": "Innloggingen feilet. Prøv igjen, eller bruk e-post og passord.",
-    "avbrutt": "Innloggingen ble avbrutt.",
-    "epost": "Kontoen hos leverandøren har ingen e-postadresse vi kan bruke.",
-    "for-mange": "For mange forsøk akkurat nå. Prøv igjen om en time.",
+    "feil": "auth.sso.failed",
+    "avbrutt": "auth.sso.cancelled",
+    "epost": "auth.sso.no_email",
+    "for-mange": "auth.too_many_now",
 }
 
 
@@ -266,9 +289,22 @@ STRIPE_PRICES = {
     "vekst": _stripe_env("STRIPE_PRICE_VEKST"),
     "pro": _stripe_env("STRIPE_PRICE_PRO"),
 }
-_PLAN_LABELS = {
+_PLAN_LABELS = {  # the plans that can be chosen; what is shown comes from _plan_label()
     p: f"{pricing.PLAN_NAMES[p]} · {pricing.kr(o)} kr/mnd eks. mva" for p, o in pricing.PLAN_ORE.items()
 }
+
+
+def _plan_name(plan: str) -> str:
+    return _t(f"plan.{plan}")
+
+
+def _money(ore: int) -> str:
+    """An amount in øre, without the currency."""
+    return trackless_landing.money(ore) if i18n.english() else pricing.kr(ore)
+
+
+def _plan_label(plan: str) -> str:
+    return _t("plan.label", name=_plan_name(plan), price=_money(pricing.PLAN_ORE[plan]))
 # 25 % MVA as a Stripe TaxRate (exclusive): Checkout adds it on top of the plan price.
 STRIPE_TAX_RATE = _stripe_env("STRIPE_TAX_RATE")
 # Norwegian invoices must name the seller's org.nr, "MVA" and Foretaksregisteret;
@@ -276,6 +312,14 @@ STRIPE_TAX_RATE = _stripe_env("STRIPE_TAX_RATE")
 _STRIPE_INVOICE_FOOTER = (
     "Datamynt AS · Org.nr. 936 017 207 MVA · Foretaksregisteret · Maridalsveien 163, 0461 Oslo"
 )
+
+
+def _invoice_footer() -> str:
+    """The seller footer. «MVA» and «Foretaksregisteret» are legal terms and stay."""
+    if not i18n.english():
+        return _STRIPE_INVOICE_FOOTER
+    return ("Datamynt AS · Org. no. 936 017 207 MVA · Foretaksregisteret · "
+            "Maridalsveien 163, 0461 Oslo, Norway")
 
 # Tak på hvor mange bekreftelses-e-poster /signup kan utløse. Romslig for ekte
 # bruk (mobilnett deler IP via CGNAT), stramt nok til å drepe en liste-bot som
@@ -381,6 +425,10 @@ _WEBMANIFEST = json.dumps({
         {"src": "/static/brand/icon-192.png", "sizes": "192x192", "type": "image/png"},
         {"src": "/static/brand/icon-512.png", "sizes": "512x512", "type": "image/png"},
     ],
+}, ensure_ascii=False)
+_WEBMANIFEST_EN = json.dumps({
+    **json.loads(_WEBMANIFEST), "name": "Trackless", "short_name": "Trackless",
+    "description": "Web analytics without cookies.", "lang": "en",
 }, ensure_ascii=False)
 
 
@@ -1365,7 +1413,7 @@ async def apple_icon(request):
 
 
 async def webmanifest(request):
-    return Response(_WEBMANIFEST, media_type="application/manifest+json",
+    return Response(_WEBMANIFEST_EN if i18n.english() else _WEBMANIFEST, media_type="application/manifest+json",
                     headers={"cache-control": "public, max-age=604800"})
 
 
@@ -1735,9 +1783,10 @@ def _sporlos_landing_body(T, brand) -> str:
 
 def _shell(request, title, inner, status_code=200):
     """Small centred card (login, signup, messages) inside the shared frame."""
+    brand = brands.current()
     return HTMLResponse(
-        f"""<!doctype html><html lang=no><meta charset=utf-8>
-<title>{escape(title)} — Sporløs</title>
+        f"""<!doctype html><html lang={brand.lang}><meta charset=utf-8>
+<title>{escape(title)} — {brand.name}</title>
 <meta name=viewport content="width=device-width, initial-scale=1">
 {_BRAND_HEAD}
 <style>{_BRAND_CSS}{_CHROME_CSS}
@@ -1758,12 +1807,12 @@ border-radius:8px;font-size:1rem;cursor:pointer;font:inherit;font-weight:600}}
 border-radius:8px;color:var(--accent);font-weight:600;text-decoration:none}}
 .newhere a.btn-sec:hover{{background:var(--accent);color:#fff}}
 .newhere span{{font-size:.8rem;color:var(--muted)}}</style>
-{_SELF_SNIPPET}
+{_self_snippet(brand)}
 <div class=wrap>{_site_nav(request)}
 <div class=auth>
 {inner}
 </div></div>
-{_SITE_FOOTER}""",
+{_site_footer(brand)}""",
         status_code=status_code,
     )
 
@@ -1773,11 +1822,8 @@ def _not_found_page(request):
     text page with no header."""
     return _shell(
         request,
-        "Fant ikke siden",
-        "<h1>Fant ikke siden</h1>"
-        "<p class=muted>Lenken er feil, eller siden er flyttet.</p>"
-        '<p class=muted><a href="/">Til forsiden</a> · <a href="/blogg">Blogg</a> · '
-        '<a href="/demo">Demo</a></p>',
+        _t("shell.404.title"),
+        _t("shell.404.body"),
         status_code=404,
     )
 
@@ -1802,7 +1848,7 @@ def _purchase_event(plan: str, payment: str, revenue_ore: int, *, annual: bool =
 
     Revenue is what Datamynt actually earns: the amount EXCLUDING VAT (mva is passed on to
     the state, and the price list is set ex. VAT). One item, named after the plan."""
-    name = f"Sporløs {pricing.PLAN_NAMES[plan]}" + (" (årlig)" if annual else "")
+    name = f"{brands.current().name} {_plan_name(plan)}" + (_t("bill.annual_suffix") if annual else "")
     kr = _kr(revenue_ore)
     return ["purchase", {"revenue": kr, "currency": "NOK", "payment": payment,
                          "items": [{"name": name, "qty": 1, "price": kr}]}]
@@ -1827,21 +1873,20 @@ def takk(request):
     bought = any(e[0] == "purchase" for e in events)
     js_events = json.dumps(events).replace("</", "<\\/")
     if bought:
-        head = ("<h1>Takk for kjøpet!</h1><p class=muted>Planen og alt om betalingen finner du i "
-                "dashbordet.</p>")
+        head = (_t('shell.thanks.bought'))
         auto = "false"
     else:
-        head = "<h1>Kontoen er opprettet</h1><p class=muted>Sender deg videre …</p>"
+        head = _t('shell.thanks.created')
         auto = "true"
     inner = (
-        f'{head}<p><a class=btn href="{escape(nxt)}">Fortsett</a></p>'
+        f'{head}<p><a class=btn href="{escape(nxt)}">{_t('shell.continue')}</a></p>'
         "<script>document.addEventListener('DOMContentLoaded',function(){"
         f"var E={js_events};"
         "try{if(window.sporlos)E.forEach(function(e){window.sporlos(e[0],e[1]||undefined)})}catch(x){}"
         f"if({auto})setTimeout(function(){{location.replace({json.dumps(nxt)})}},700)}});</script>"
         f'<noscript><meta http-equiv=refresh content="2;url={escape(nxt)}"></noscript>'
     )
-    resp = _shell(request, "Takk" if bought else "Velkommen", inner)
+    resp = _shell(request, _t("shell.thanks.title") if bought else _t("shell.welcome"), inner)
     resp.headers["X-Robots-Tag"] = "noindex"
     resp.headers["Cache-Control"] = "no-store"
     return resp
@@ -1878,14 +1923,13 @@ async def signup(request):
                         store.forgot_email_hash(email)[:16])
             return _shell(
                 request,
-                "Sjekk e-posten",
-                "<h1>Sjekk e-posten din</h1><p class=muted>Vi har sendt deg en "
-                "bekreftelseslenke.</p>",
+                _t("auth.check_mail.title"),
+                _t("auth.signup.check_mail"),
             )
         if not company or "@" not in email or len(pw) < 8:
-            err = "Fyll inn firmanavn, gyldig e-post og passord (minst 8 tegn)."
+            err = _t('auth.signup.err_fields')
         elif store.get_user_by_email(email):
-            err = "Det finnes allerede en konto med denne e-posten."
+            err = _t('auth.signup.err_exists')
         else:
             # Struping per IP + globalt. Teller kun forsøk som faktisk ville sendt
             # e-post, så en ekte bruker som skriver feil passordlengde ikke straffes.
@@ -1896,11 +1940,12 @@ async def signup(request):
                     "signup: strupet (ip_hash=%s used=%d total=%d email_hash=%s)",
                     store._ip_key(ip)[:16], used, total, store.forgot_email_hash(email)[:16],
                 )
-                err = "For mange registreringer herfra akkurat nå. Prøv igjen om en time."
+                err = _t('auth.signup.err_throttle')
             else:
                 try:
                     tid, uid = store.create_account(
-                        company, email, hash_password(pw), dpa_version=dpa.VERSION
+                        company, email, hash_password(pw), dpa_version=dpa.VERSION,
+                        brand=brands.current().slug,
                     )
                     _login(request, uid, tid)
                     store.signup_bump(ip)
@@ -1913,33 +1958,30 @@ async def signup(request):
                         f"/betal?plan={plan}" if plan else "/app?ny=1",
                     )
                 except Exception:
-                    err = "Kunne ikke opprette konto. Prøv igjen."
+                    err = _t('auth.signup.err_create')
     chosen = (
-        f'<p class=muted>Du har valgt <b>{escape(_PLAN_LABELS[plan])}</b> — betaling rett '
-        "etter registrering. Du kan også ombestemme deg og prøve gratis først.</p>"
+        _t('auth.signup.chosen', a=escape(_plan_label(plan)))
         if plan
-        else "<p class=muted>30 dager gratis, uten kort. Prøveperioden gir opptil "
-        f"{pricing.kr(_PLAN_LIMITS['trial'][0] * 100)} sidevisninger og "
-        f"{_PLAN_LIMITS['trial'][1]} nettsteder.</p>"
+        else _t('auth.signup.trial', a=_money(_PLAN_LIMITS['trial'][0] * 100), b=_PLAN_LIMITS['trial'][1])
     )
     eb = f'<div class=err>{escape(err)}</div>' if err else ""
     return _shell(
         request,
-        "Opprett konto",
-        f"""<h1>Opprett konto</h1>{chosen}{eb}
+        _t("auth.signup.h1"),
+        f"""<h1>{_t("auth.signup.h1")}</h1>{chosen}{eb}
 <form method=post onsubmit="window.sporlos&amp;&amp;sporlos('signup_submit')">
   <input type=hidden name=plan value="{escape(plan)}">
   <input type=hidden name=t value="{_signup_stamp()}">
-  <label>Firmanavn</label><input name=company required>
-  <label>E-post</label><input name=email type=email required autocomplete=email>
-  <label>Passord</label><input name=password type=password required minlength=8 autocomplete=new-password>
+  <label>{_t('auth.company')}</label><input name=company required>
+  <label>{_t('auth.email')}</label><input name=email type=email required autocomplete=email>
+  <label>{_t('auth.password')}</label><input name=password type=password required minlength=8 autocomplete=new-password>
   <div style="position:absolute;left:-9999px" aria-hidden=true>
-    <label>Nettsted</label><input name=website tabindex=-1 autocomplete=off></div>
-  <button>{"Fortsett til betaling" if plan else "Opprett konto"}</button>
+    <label>{_t('auth.website_trap')}</label><input name=website tabindex=-1 autocomplete=off></div>
+  <button>{_t("auth.signup.to_payment") if plan else _t("auth.signup.h1")}</button>
 </form>
-{_ACCEPT_TERMS}
+{_accept_terms()}
 {_sso_buttons(plan, accept_terms=False)}
-<p class=muted>Har du konto? <a href="/login">Logg inn</a></p>""",
+<p class=muted>{_t('auth.have_account')} <a href="/login">{_t('auth.log_in')}</a></p>""",
     )
 
 
@@ -1954,35 +1996,35 @@ async def login(request):
         ip = client_ip(dict(request.headers), fallback=request.client.host if request.client else "")
         by_ip, by_email = store.login_failures(ip, email)
         if by_ip >= LOGIN_FAILS_PER_IP_HOURLY or by_email >= LOGIN_FAILS_PER_EMAIL_HOURLY:
-            err = "For mange mislykkede forsøk. Vent en time, eller bruk «Glemt passord»."
+            err = _t('auth.login.err_throttle')
         else:
             u = store.get_user_by_email(email)
             if u and verify_password(pw, u["password_hash"]):
                 _login(request, u["id"], u["tenant_id"])
                 return RedirectResponse("/app", status_code=302)
             store.login_fail_bump(ip, email)
-            err = "Feil e-post eller passord."
+            err = _t('auth.login.err_wrong')
     eb = f'<div class=err>{escape(err)}</div>' if err else ""
     sso_msg = _SSO_MESSAGES.get(request.query_params.get("sso") or "")
     if sso_msg:
-        eb += f"<div class=err>{escape(sso_msg)}</div>"
+        eb += f"<div class=err>{escape(_t(sso_msg))}</div>"
     if request.query_params.get("reset"):
-        eb += '<p class=ok>Passordet er oppdatert — logg inn.</p>'
+        eb += _t('auth.login.reset_done')
     return _shell(
         request,
-        "Logg inn",
-        f"""<h1>Logg inn</h1>{eb}
+        _t("auth.log_in"),
+        f"""<h1>{_t("auth.log_in")}</h1>{eb}
 <form method=post>
-  <label>E-post</label><input name=email type=email required autocomplete=email>
-  <label style="display:flex;justify-content:space-between">Passord
-    <a href="/forgot" style="font-size:.85rem">Glemt passord?</a></label>
+  <label>{_t('auth.email')}</label><input name=email type=email required autocomplete=email>
+  <label style="display:flex;justify-content:space-between">{_t('auth.password')}
+    <a href="/forgot" style="font-size:.85rem">{_t('auth.forgot_q')}</a></label>
   <input name=password type=password required autocomplete=current-password>
-  <button>Logg inn</button>
+  <button>{_t('auth.log_in')}</button>
 </form>
 {_sso_buttons(on_login=True)}
-<div class=newhere><b>Ny hos Sporløs?</b>
-  <a class=btn-sec href="/signup">Prøv gratis i 30 dager</a>
-  <span>Uten kort. Ingen samtykkebanner å sette opp.</span></div>""",
+<div class=newhere><b>{_t('auth.new_here')}</b>
+  <a class=btn-sec href="/signup">{_t('auth.try_30')}</a>
+  <span>{_t('auth.no_card_banner')}</span></div>""",
     )
 
 
@@ -1996,15 +2038,13 @@ def unsubscribe(request):
             pass
         return _shell(
             request,
-            "Avmeldt",
-            "<h1>Du er avmeldt</h1><p class=muted>Du får ikke flere ukerapporter på e-post. "
-            'Vil du ha dem tilbake, kontakt oss på post@sporlos.no.</p>'
-            '<p class=muted><a href="/app">Til Sporløs</a></p>',
+            _t("auth.unsub.title"),
+            _t('auth.unsub.done', a=brands.current().contact_email),
         )
     return _shell(
         request,
-        "Ugyldig lenke",
-        '<h1>Ugyldig avmeldings-lenke</h1><p class=muted><a href="/">Til forsiden</a></p>',
+        _t("auth.bad_link"),
+        _t('auth.unsub.bad'),
     )
 
 
@@ -2018,13 +2058,13 @@ def verify_email(request):
             pass
         return _shell(
             request,
-            "Bekreftet",
-            '<h1>E-posten er bekreftet ✓</h1><p class=muted><a href="/app">Til Sporløs</a></p>',
+            _t("auth.verified.title"),
+            _t('auth.verified.body'),
         )
     return _shell(
         request,
-        "Ugyldig lenke",
-        '<h1>Ugyldig bekreftelseslenke</h1><p class=muted><a href="/app">Til Sporløs</a></p>',
+        _t("auth.bad_link"),
+        _t('auth.verified.bad'),
     )
 
 
@@ -2073,33 +2113,30 @@ async def forgot(request):
                 if u:
                     store.forgot_bump(ip, email)
                     token = store.create_reset_token(email)
-                    link = f"{PUBLIC_BASE}/reset?token={token}"
+                    link = f"{_base()}/reset?token={token}"
                     mailer.send(
                         email,
-                        "Tilbakestill passordet ditt – Sporløs",
-                        f"Hei,\n\nKlikk for å velge nytt passord (gyldig i 1 time):\n{link}\n\n"
-                        "Ba du ikke om dette, kan du se bort fra e-posten.\n\nSporløs",
+                        _t('mail.reset.subject'),
+                        _t('mail.reset.body', a=link),
                     )
         # alltid samme svar (ingen e-post-enumerering, heller ikke ved struping/honeypot)
         return _shell(
             request,
-            "Sjekk e-posten",
-            "<h1>Sjekk e-posten din</h1><p class=muted>Hvis det finnes en konto på adressen, "
-            "har vi sendt en lenke for å tilbakestille passordet. Lenken er gyldig i én time.</p>"
-            '<p class=muted><a href="/login">Tilbake til innlogging</a></p>',
+            _t("auth.check_mail.title"),
+            _t('auth.forgot.sent'),
         )
     return _shell(
         request,
-        "Glemt passord",
-        """<h1>Glemt passord</h1>
-<p class=muted>Skriv inn e-posten din, så sender vi en lenke for å velge nytt passord.</p>
+        _t("auth.forgot.h1"),
+        f"""<h1>{_t("auth.forgot.h1")}</h1>
+<p class=muted>{_t('auth.forgot.lede')}</p>
 <form method=post>
-  <label>E-post</label><input name=email type=email required>
+  <label>{_t('auth.email')}</label><input name=email type=email required>
   <div style="position:absolute;left:-9999px" aria-hidden=true>
-    <label>Nettsted</label><input name=website tabindex=-1 autocomplete=off></div>
-  <button>Send lenke</button>
+    <label>{_t('auth.website_trap')}</label><input name=website tabindex=-1 autocomplete=off></div>
+  <button>{_t('auth.forgot.send')}</button>
 </form>
-<p class=muted><a href="/login">Tilbake</a></p>""",
+<p class=muted><a href="/login">{_t('common.back')}</a></p>""",
     )
 
 
@@ -2113,20 +2150,19 @@ async def reset(request):
         if not email:
             return _shell(
                 request,
-                "Lenke utløpt",
-                "<h1>Lenken er ugyldig eller utløpt</h1>"
-                '<p class=muted><a href="/forgot">Be om en ny</a></p>',
+                _t("auth.reset.expired_title"),
+                _t('auth.reset.expired'),
             )
         if len(pw) < 8:
             new = store.create_reset_token(email)  # ny token, prøv igjen
             return _shell(
                 request,
-                "For kort passord",
-                f"""<h1>Velg nytt passord</h1><div class=err>Passordet må være minst 8 tegn.</div>
+                _t("auth.reset.short_title"),
+                f"""<h1>{_t('auth.reset.h1')}</h1><div class=err>{_t('auth.reset.short')}</div>
 <form method=post>
   <input type=hidden name=token value="{escape(new)}">
-  <label>Nytt passord</label><input name=password type=password required minlength=8>
-  <button>Lagre passord</button>
+  <label>{_t('auth.new_password')}</label><input name=password type=password required minlength=8>
+  <button>{_t('auth.save_password')}</button>
 </form>""",
             )
         store.set_password(email, hash_password(pw))
@@ -2144,12 +2180,12 @@ async def reset(request):
         return RedirectResponse("/login?reset=1", status_code=302)
     return _shell(
         request,
-        "Velg nytt passord",
-        f"""<h1>Velg nytt passord</h1>
+        _t("auth.reset.h1"),
+        f"""<h1>{_t('auth.reset.h1')}</h1>
 <form method=post>
   <input type=hidden name=token value="{escape(token)}">
-  <label>Nytt passord</label><input name=password type=password required minlength=8>
-  <button>Lagre passord</button>
+  <label>{_t('auth.new_password')}</label><input name=password type=password required minlength=8>
+  <button>{_t('auth.save_password')}</button>
 </form>""",
     )
 
@@ -2164,10 +2200,8 @@ async def logout(request):
         return RedirectResponse("/", status_code=302)
     return _shell(
         request,
-        "Logg ut",
-        "<h1>Logg ut?</h1>"
-        '<form method=post action="/logout"><button>Logg ut</button></form>'
-        '<p class=muted><a href="/app">Tilbake til nettstedene</a></p>',
+        _t("auth.logout.h"),
+        _t('auth.logout.body'),
     )
 
 
@@ -2203,8 +2237,8 @@ async def _sso_begin(request, provider: str, **flow):
     request.session["sso"] = {"s": state, "p": provider, "exp": int(time.time()) + _SSO_TTL, **flow}
     try:
         url = await innlogg.start(
-            provider, f"{PUBLIC_BASE}/auth/sso/callback?state={state}",
-            f"{PUBLIC_BASE}/login?sso=avbrutt",
+            provider, f"{_base()}/auth/sso/callback?state={state}",
+            f"{_base()}/login?sso=avbrutt",
         )
     except innlogg.IdpError as e:
         log.warning("sso start %s: %s", provider, e)
@@ -2228,7 +2262,8 @@ def _sso_claim(existing: dict, who) -> None:
 
 def _sso_new_account(who) -> tuple[int, int]:
     company = who.name or who.email.split("@")[0]
-    tid, uid = store.create_account(company, who.email, "!sso", dpa_version=dpa.VERSION)
+    tid, uid = store.create_account(company, who.email, "!sso", dpa_version=dpa.VERSION,
+                                    brand=brands.current().slug)
     store.set_email_verified(uid)
     store.link_identity(uid, who.idp_id, who.subject, who.email)
     return tid, uid
@@ -2302,20 +2337,13 @@ async def sso_callback(request):
     label = innlogg.LABELS[provider]
     mailer.send(
         who.email,
-        f"Bekreft innlogging med {label} – Sporløs",
-        f"Hei,\n\nNoen, forhåpentligvis du, vil logge inn på Sporløs med {label}-kontoen"
-        f"{' «' + who.name + '»' if who.name else ''}. Klikk for å bekrefte at {who.email} er din "
-        f"adresse. Lenken virker i 30 minutter, og bare i nettleseren der du startet:\n"
-        f"{PUBLIC_BASE}/auth/sso/bekreft?n={nonce}\n\n"
-        "Var det ikke deg, kan du se bort fra e-posten. Ingenting blir koblet til kontoen din.\n\nSporløs",
+        _t('mail.sso.subject', a=label),
+        _t('mail.sso.body', a=label, b=_t('mail.sso.name', name=who.name) if who.name else '', c=who.email, d=_base(), e=nonce),
     )
     return _shell(
         request,
-        "Sjekk e-posten",
-        f"<h1>Sjekk e-posten din</h1><p class=muted>Vi har sendt en lenke til "
-        f"<b>{escape(who.email)}</b>. Klikk på den i denne nettleseren for å fullføre "
-        f"innloggingen med {escape(label)}.</p>"
-        "<p class=muted>Vi spør én gang fordi Microsoft ikke bekrefter e-postadresser for oss.</p>",
+        _t("auth.check_mail.title"),
+        _t('auth.sso.check_mail', a=escape(who.email), b=escape(label)),
     )
 
 
@@ -2326,10 +2354,8 @@ async def sso_confirm(request):
             or not hmac.compare_digest(pend.get("h", ""), hashlib.sha256(n.encode()).hexdigest())):
         return _shell(
             request,
-            "Lenken virker ikke",
-            "<h1>Lenken virker ikke her</h1><p class=muted>Åpne lenken i samme nettleser som du "
-            "startet innloggingen i, innen 30 minutter.</p>"
-            '<p class=muted><a href="/login">Prøv igjen</a></p>',
+            _t("auth.sso.wrong_browser_title"),
+            _t('auth.sso.wrong_browser'),
         )
     request.session.pop("sso_confirm", None)
     who = innlogg.IdpLogin(pend["p"], pend["idp"], pend["sub"], pend["email"], True, pend["name"] or None)
@@ -2355,7 +2381,7 @@ async def gsc_connect(request):
     if not (_HAS_GOOGLE and oauth) or not site or site["tenant_id"] != user["tid"]:
         return RedirectResponse("/app", status_code=302)
     request.session["gscconn_site"] = public_id
-    return await oauth.gscconn.authorize_redirect(request, f"{PUBLIC_BASE}/app/seo/callback")
+    return await oauth.gscconn.authorize_redirect(request, f"{_base()}/app/seo/callback")
 
 
 async def gsc_callback(request):
@@ -2451,10 +2477,10 @@ def billing_checkout(request):
         subscription_data=sub_data,
         # Stripe fills in the session id; the return route checks it with Stripe before it
         # reports a purchase (a bare ?session_id= from a bookmark or a guess proves nothing).
-        success_url=f"{PUBLIC_BASE}/billing/checkout/retur?session_id={{CHECKOUT_SESSION_ID}}",
-        cancel_url=f"{PUBLIC_BASE}/app",
+        success_url=f"{_base()}/billing/checkout/retur?session_id={{CHECKOUT_SESSION_ID}}",
+        cancel_url=f"{_base()}/app",
         allow_promotion_codes=True,
-        locale="nb",
+        locale=_t("bill.stripe_locale"),
         # Businesses tick «Jeg kjøper som bedrift» and enter name + org.nr (MVA), which then
         # appear on the invoice; private buyers just pay.
         billing_address_collection="required",
@@ -2465,12 +2491,12 @@ def billing_checkout(request):
     cust = tenant.get("stripe_customer_id")
     try:
         if cust:
-            stripe.Customer.modify(cust, invoice_settings={"footer": _STRIPE_INVOICE_FOOTER})
+            stripe.Customer.modify(cust, invoice_settings={"footer": _invoice_footer()})
         else:
             me = store.get_user(user["uid"]) or {}
             cust = stripe.Customer.create(
                 email=me.get("email"),
-                invoice_settings={"footer": _STRIPE_INVOICE_FOOTER},
+                invoice_settings={"footer": _invoice_footer()},
                 metadata={"tenant_id": str(user["tid"])},
             )["id"]
             store.set_stripe_customer(user["tid"], cust)
@@ -2536,9 +2562,11 @@ async def stripe_webhook(request):
             )
         if obj.get("customer"):
             try:  # seller details on every invoice/receipt (best effort, never blocks the plan)
-                stripe.Customer.modify(
-                    obj["customer"], invoice_settings={"footer": _STRIPE_INVOICE_FOOTER}
-                )
+                # Stripe calls one address for both fronts: the account decides the language.
+                with brands.use(brands.by_slug(store.tenant_brand(int(tid)) if tid else None)):
+                    stripe.Customer.modify(
+                        obj["customer"], invoice_settings={"footer": _invoice_footer()}
+                    )
             except Exception as e:
                 log.warning("stripe footer: %s", type(e).__name__)
     elif typ in ("customer.subscription.updated", "customer.subscription.deleted"):
@@ -2610,7 +2638,7 @@ def billing_portal(request):
         return RedirectResponse("/app", status_code=302)
     try:
         sess = stripe.billing_portal.Session.create(
-            customer=cust, locale="nb", return_url=f"{PUBLIC_BASE}/app?fra=stripe"
+            customer=cust, locale=_t("bill.stripe_locale"), return_url=f"{_base()}/app?fra=stripe"
         )
     except Exception:
         return RedirectResponse("/app", status_code=302)
@@ -2639,7 +2667,7 @@ def vipps_start(request):
             pending = (store.get_tenant(user["tid"]) or {}).get("vipps_pending_plan")
             return RedirectResponse("/billing/vipps/retur" if pending else "/app?vipps=ok", status_code=302)
     try:
-        ag = vipps.create_agreement(plan, PUBLIC_BASE)
+        ag = vipps.create_agreement(plan, _base())
     except Exception:
         return RedirectResponse("/app?vipps=feil", status_code=302)
     store.set_vipps_pending(user["tid"], ag["agreementId"], plan)
@@ -2710,7 +2738,7 @@ async def betal(request):
         knapper += (
             f'<a href="/billing/checkout?plan={plan}"{_checkout_click("card")} style="display:block;text-align:center;'
             "background:var(--btn-bg);color:#fff;padding:.75rem;border-radius:9px;"
-            'text-decoration:none;font-weight:600;margin:.5rem 0">Betal med kort</a>'
+            f'text-decoration:none;font-weight:600;margin:.5rem 0">{_t('bill.pay_card')}</a>'
         )
     if vipps.configured():
         # Vipps' own approved button file, unaltered and self-hosted (static/vipps/README.md);
@@ -2718,33 +2746,39 @@ async def betal(request):
         knapper += (
             f'<a href="/billing/vipps/start?plan={plan}"{_checkout_click("vipps")} style="display:block;margin:.5rem 0;'
             'line-height:0;text-decoration:none">'
-            '<img src="/static/vipps/vipps-betal-med-no.svg" width="250" height="44" '
-            'alt="Betal med Vipps" style="display:block"></a>'
+            f'<img src="/static/vipps/{_t('bill.vipps_image')}" width="250" height="44" '
+            f'alt="{_t('bill.vipps_alt')}" style="display:block"></a>'
         )
     knapper += (
         f'<a href="/betal/faktura?plan={plan}"{_checkout_click("faktura")} style="display:block;text-align:center;'
         "border:1px solid var(--line);color:var(--ink);padding:.75rem;border-radius:9px;"
-        'text-decoration:none;font-weight:600;margin:.5rem 0">Årlig faktura (for bedrifter)</a>'
+        f'text-decoration:none;font-weight:600;margin:.5rem 0">{_t('bill.pay_invoice')}</a>'
     )
     ore = pricing.PLAN_ORE[plan]
     return _shell(
         request,
-        "Betaling",
-        f"""<h1>Nesten i mål</h1>
-<p class=muted>Du har valgt <b>{escape(pricing.PLAN_NAMES[plan])}</b>:
-{pricing.kr(ore)} kr/mnd eks. mva, <b>{pricing.kr(pricing.incl(ore))} kr/mnd inkl. mva</b>.
-Kort og Vipps trekkes månedlig, og du kan si opp når som helst.</p>
+        _t("bill.title"),
+        f"""<h1>{_t('bill.almost')}</h1>
+<p class=muted>{_t('bill.you_chose')} <b>{escape(_plan_name(plan))}</b>:
+{_t('bill.price_month', price=_money(ore), total=_money(pricing.incl(ore)))}
+{_t('bill.recurring')}</p>
 {knapper}
-<p class=muted>Årlig faktura: {pricing.kr(pricing.annual_ore(plan))} kr eks. mva
-({pricing.kr(pricing.incl(pricing.annual_ore(plan)))} kr inkl. mva) for 12 måneder, altså 2 måneder gratis.
-Sendes på e-post eller EHF, 14 dagers betalingsfrist.</p>
-<p class=muted style="margin-top:1rem"><a href="/app">Eller prøv gratis i 30 dager først →</a></p>""",
+<p class=muted>{_t('bill.annual_offer', price=_money(pricing.annual_ore(plan)), total=_money(pricing.incl(pricing.annual_ore(plan))))}</p>
+<p class=muted style="margin-top:1rem"><a href="/app">{_t('bill.or_trial')}</a></p>""",
     )
+
+
+def _iso_date(v) -> str:
+    """A stored timestamp as a date: «2026-10-30», in English «30 Oct 2026»."""
+    d = str(v or "")[:10]
+    return i18n.en_date(d) if i18n.english() else d
 
 
 def _no_date(v) -> str:
     """2026-10-30 (or a datetime/str starting with it) -> 30.10.2026."""
     d = str(v or "")[:10]
+    if i18n.english() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d):
+        return i18n.en_date(d)
     return f"{d[8:10]}.{d[5:7]}.{d[0:4]}" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) else escape(d)
 
 
@@ -2764,26 +2798,23 @@ def _invoice_form(request, plan: str, tenant: dict, me: dict, err: str = "", f=N
     eb = f"<div class=err>{escape(err)}</div>" if err else ""
     return _shell(
         request,
-        "Årlig faktura",
-        f"""<h1>Årlig faktura</h1>
-<p class=muted><b>Sporløs {escape(pricing.PLAN_NAMES[plan])}</b> i 12 måneder:
-{pricing.kr(ore)} kr eks. mva, <b>{pricing.kr(pricing.incl(ore))} kr inkl. mva</b>
-(10 måneders pris). Planen starter med en gang; fakturaen kommer innen to virkedager,
-med 14 dagers betalingsfrist.</p>{eb}
+        _t("bill.invoice.h1"),
+        f"""<h1>{_t('bill.invoice.h1')}</h1>
+<p class=muted>{_t('bill.invoice.lede', plan=escape(_plan_name(plan)), price=_money(ore), total=_money(pricing.incl(ore)))}</p>{eb}
 <form method=post>
   <input type=hidden name=plan value="{escape(plan)}">
-  <label>Firmanavn</label><input name=company required value="{val('company', tenant.get('name'))}">
-  <label>Organisasjonsnummer</label><input name=org_nr required inputmode=numeric
-    pattern="[0-9 ]{{9,11}}" placeholder="9 siffer" value="{val('org_nr')}">
-  <label>Fakturaadresse</label><input name=address required autocomplete=street-address value="{val('address')}">
-  <label>Postnummer og sted</label><input name=postal required placeholder="0461 Oslo" value="{val('postal')}">
-  <label>E-post for faktura</label><input name=invoice_email type=email required value="{val('invoice_email', me.get('email'))}">
-  <label>Deres referanse (valgfritt)</label><input name=reference maxlength=60 value="{val('reference')}">
+  <label>{_t('auth.company')}</label><input name=company required value="{val('company', tenant.get('name'))}">
+  <label>{_t('bill.invoice.org_nr')}</label><input name=org_nr required inputmode=numeric
+    pattern="[0-9 ]{{9,11}}" placeholder="{_t('bill.invoice.digits')}" value="{val('org_nr')}">
+  <label>{_t('bill.invoice.address')}</label><input name=address required autocomplete=street-address value="{val('address')}">
+  <label>{_t('bill.invoice.postal')}</label><input name=postal required placeholder="0461 Oslo" value="{val('postal')}">
+  <label>{_t('bill.invoice.email')}</label><input name=invoice_email type=email required value="{val('invoice_email', me.get('email'))}">
+  <label>{_t('bill.invoice.reference')}</label><input name=reference maxlength=60 value="{val('reference')}">
   <label style="display:flex;gap:.5rem;align-items:center;color:var(--ink)"><input type=checkbox name=ehf value=1
-    style="width:auto" {'checked' if f.get('ehf') else ''}> Send som EHF (offentlige og bedrifter som tar imot EHF)</label>
-  <button>Bestill årlig faktura</button>
+    style="width:auto" {'checked' if f.get('ehf') else ''}> {_t('bill.invoice.ehf')}</label>
+  <button>{_t('bill.invoice.submit')}</button>
 </form>
-<p class=muted><a href="/betal?plan={escape(plan)}">Tilbake til kort og Vipps</a></p>""",
+<p class=muted><a href="/betal?plan={escape(plan)}">{_t('bill.invoice.back')}</a></p>""",
     )
 
 
@@ -2806,25 +2837,24 @@ async def betal_faktura(request):
         return RedirectResponse("/app", status_code=302)
     if _running_subscription(tenant) in ("stripe", "vipps"):
         return _invoice_form(request, plan, tenant, me,
-                             "Du har allerede et abonnement med kort eller Vipps. Skriv til "
-                             "post@sporlos.no, så bytter vi til faktura for deg.", f)
+                             _t('bill.invoice.err_running', a=brands.current().contact_email), f)
     if not me.get("email_verified"):  # same gate as inviting: we mail an address the customer types
         return _invoice_form(request, plan, tenant, me,
-                             "Bekreft e-postadressen din først (sjekk innboksen).", f)
+                             _t('bill.invoice.err_unverified'), f)
     org = re.sub(r"\s", "", str(f.get("org_nr") or ""))
     # One line each: a line break in a value ends up in a mail header (subject) otherwise.
     fields = {k: " ".join(str(f.get(k) or "").split())[:120] for k in
               ("company", "address", "postal", "invoice_email", "reference")}
     if not _valid_org_nr(org):
-        return _invoice_form(request, plan, tenant, me, "Organisasjonsnummeret ser ikke riktig ut.", f)
+        return _invoice_form(request, plan, tenant, me, _t('bill.invoice.err_org'), f)
     if not all(fields[k] for k in ("company", "address", "postal", "invoice_email")) \
             or not _EMAIL_RE.match(fields["invoice_email"]):
-        return _invoice_form(request, plan, tenant, me, "Fyll inn alle feltene.", f)
+        return _invoice_form(request, plan, tenant, me, _t('bill.invoice.err_fields'), f)
     by_account, by_address = store.invoice_attempts(user["tid"], fields["invoice_email"])
     if by_account >= INVOICES_PER_ACCOUNT_HOURLY or by_address >= INVOICES_PER_ADDRESS_HOURLY:
         log.warning("invoice: throttled (tenant=%s)", user["tid"])
         return _invoice_form(request, plan, tenant, me,
-                             "For mange bestillinger akkurat nå. Prøv igjen om en time.", f)
+                             _t('bill.invoice.err_throttle'), f)
     store.invoice_bump(user["tid"], fields["invoice_email"])
     ore = pricing.annual_ore(plan)
     today = date.today()
@@ -2845,16 +2875,16 @@ async def betal_faktura(request):
             f"Lag faktura i Fiken (tenant {user['tid']}):\n\n{lines}\n\n"
             f"Beløp: {pricing.kr(ore)} kr + mva {pricing.kr(pricing.vat(ore))} kr = "
             f"{pricing.kr(pricing.incl(ore))} kr. Forfall 14 dager."
-            + ("\nSendes som EHF." if details["ehf"] else ""),
+            + ("\nSendes som EHF." if details["ehf"] else "")
+            + (f"\nBestilt på {brands.current().domain}: fakturaen skal være på engelsk."
+               if i18n.english() else ""),
         )
     mailer.send(
         fields["invoice_email"],
-        f"Bestilling mottatt — Sporløs {pricing.PLAN_NAMES[plan]}, årlig faktura",
-        f"Hei,\n\nTakk for bestillingen! Sporløs {pricing.PLAN_NAMES[plan]} er aktiv nå.\n\n"
-        f"Fakturaen på {pricing.kr(pricing.incl(ore))} kr inkl. mva for perioden "
-        f"{today:%d.%m.%Y}–{through:%d.%m.%Y} kommer innen to virkedager"
-        f"{' som EHF' if details['ehf'] else ' på e-post'}, med 14 dagers betalingsfrist.\n\n"
-        "Spørsmål? Bare svar på denne e-posten.\n\nSporløs · Datamynt AS",
+        _t("mail.invoice.subject", plan=_plan_name(plan)),
+        _t("mail.invoice.body", plan=_plan_name(plan), total=_money(pricing.incl(ore)),
+           start=_no_date(today), end=_no_date(through),
+           how=_t("mail.invoice.as_ehf") if details["ehf"] else _t("mail.invoice.by_email")),
     )
     return _track_redirect(
         request, [_purchase_event(plan, "faktura", ore, annual=True)], "/app?faktura=ok")
@@ -3131,22 +3161,13 @@ async def account_delete(request):
     for addr in emails:
         mailer.send(
             addr,
-            "Kontoen er slettet – Sporløs",
-            "Hei,\n\nKontoen og alle data er slettet fra Sporløs: nettstedene med all statistikk, "
-            "API-nøklene og alle brukerne på kontoen. Sporingskoden på nettstedene teller ikke "
-            "lenger, og du kan fjerne den når det passer.\n\n"
-            "Sikkerhetskopiene våre slettes ikke én og én. Dataene forsvinner fra dem når "
-            "kopiene roterer ut.\n\n"
-            "Var det ikke du som slettet kontoen, skriv til post@sporlos.no.\n\nSporløs",
+            _t('mail.deleted.subject'),
+            _t('mail.deleted.body', a=brands.current().contact_email),
         )
     return _shell(
         request,
-        "Kontoen er slettet",
-        "<h1>Kontoen er slettet</h1>"
-        "<p class=muted>Nettstedene, all statistikk, API-nøklene og brukerne er slettet. "
-        "Vi har sendt en bekreftelse på e-post.</p>"
-        "<p class=muted>Sporingskoden på nettstedene teller ikke lenger. Fjern den når det passer.</p>"
-        '<p class=muted><a href="/">Til forsiden</a></p>',
+        _t("account.deleted.title"),
+        _t('account.deleted.body'),
     )
 
 
@@ -3174,6 +3195,8 @@ def _short_date(v) -> str:
         d = datetime.strptime(str(v)[:10], "%Y-%m-%d")
     except ValueError:
         return ""
+    if i18n.english():
+        return f"{d.day} {i18n.EN_MONTHS[d.month - 1][:3]}"
     return f"{d.day}.{d.month}."
 
 
@@ -3200,11 +3223,8 @@ async def user_invite(request):
     company = _plain((store.get_tenant(user["tid"]) or {}).get("name"))
     sent = mailer.send(
         email,
-        "Invitasjon til Sporløs",
-        f"Hei,\n\n{me['email']} har invitert deg til {company} på Sporløs, webanalyse uten "
-        f"cookies.\n\nKlikk for å bli med (lenken gjelder i {store.INVITE_TTL_DAYS} dager og "
-        f"virker én gang):\n{PUBLIC_BASE}/invitasjon?t={inv['token']}\n\n"
-        "Kjenner du ikke til dette, kan du se bort fra e-posten.\n\nSporløs",
+        _t("mail.invite.subject"),
+        _t('mail.invite.body', a=me['email'], b=company, c=store.INVITE_TTL_DAYS, d=_base(), e=inv['token']),
     )
     if not sent:  # nobody holds the link, so the invite is useless: drop it
         store.delete_invite(inv["id"], user["tid"])
@@ -3247,22 +3267,16 @@ async def user_remove(request):
 def _invite_gone(request):
     return _shell(
         request,
-        "Invitasjonen virker ikke",
-        "<h1>Invitasjonen virker ikke</h1><p class=muted>Lenken er allerede brukt, trukket "
-        f"tilbake eller utløpt (den gjelder i {store.INVITE_TTL_DAYS} dager). Be den som "
-        "inviterte deg om å sende en ny.</p>"
-        '<p class=muted><a href="/login">Logg inn</a></p>',
+        _t("auth.invite.gone_title"),
+        _t('auth.invite.gone', a=store.INVITE_TTL_DAYS),
     )
 
 
 def _invite_exists(request, email: str):
     return _shell(
         request,
-        "Du har allerede en konto",
-        f"<h1>Du har allerede en konto</h1><p class=muted><b>{escape(email)}</b> har allerede "
-        "en Sporløs-konto, og en adresse kan bare høre til én konto. Be den som inviterte deg "
-        "om å invitere en annen adresse.</p>"
-        '<p class=muted><a href="/login">Logg inn</a></p>',
+        _t("auth.invite.exists_title"),
+        _t('auth.invite.exists', a=escape(email)),
     )
 
 
@@ -3279,7 +3293,7 @@ async def invitation(request):
     err = ""
     if request.method == "POST":
         if len(pw) < 8:
-            err = "Passordet må ha minst 8 tegn."
+            err = _t('auth.invite.err_short')
         else:
             res = store.accept_invite(inv["id"], hash_password(pw))
             if res == "exists":
@@ -3293,31 +3307,29 @@ async def invitation(request):
     sso = ""
     providers = [p for p in ("google", "microsoft") if innlogg.enabled(p)]
     if providers:
-        sso = '<div class=sso><div class=sso-or>eller</div>' + "".join(
+        sso = f'<div class=sso><div class=sso-or>{_t("auth.or")}</div>' + "".join(
             f'<a class=sso-btn href="/invitasjon/sso/{p}?t={t}">{_SSO_ICONS[p]}'
-            f"<span>Fortsett med {innlogg.LABELS[p]}</span></a>"
+            f"<span>{_t('auth.continue_with_word')}{innlogg.LABELS[p]}</span></a>"
             for p in providers
         ) + "</div>"
     other = (
-        "<p class=muted>Du er logget inn på en annen konto nå. Blir du med, logges du inn "
-        f"som {escape(inv['email'])} i stedet.</p>" if _user(request) else ""
+        _t('auth.invite.other_account', a=escape(inv['email'])) if _user(request) else ""
     )
     eb = f"<div class=err>{escape(err)}</div>" if err else ""
     return _shell(
         request,
-        "Bli med",
-        f"""<h1>Bli med i {company}</h1>
-<p class=muted><b>{escape(inv["inviter"])}</b> har invitert deg til <b>{company}</b> på Sporløs.
-Du ser og styrer de samme nettstedene som resten av {company}.</p>{other}{eb}
+        _t("auth.invite.join"),
+        f"""<h1>{_t('auth.invite.h1', company=company)}</h1>
+<p class=muted>{_t('auth.invite.lede', inviter=escape(inv["inviter"]), company=company)}</p>{other}{eb}
 <form method=post action="/invitasjon">
   <input type=hidden name=t value="{t}">
-  <label>E-post</label><input name=email value="{escape(inv["email"])}" readonly autocomplete=username
+  <label>{_t('auth.email')}</label><input name=email value="{escape(inv["email"])}" readonly autocomplete=username
     style="color:var(--muted);background:var(--bg)">
-  <label>Velg passord</label><input name=password type=password required minlength=8 autocomplete=new-password>
-  <button>Bli med</button>
+  <label>{_t('auth.invite.choose_password')}</label><input name=password type=password required minlength=8 autocomplete=new-password>
+  <button>{_t('auth.invite.join')}</button>
 </form>
 {sso}
-<p class=muted>Invitasjonen gjelder til {_short_date(inv["expires_at"])} og virker én gang.</p>""",
+<p class=muted>{_t('auth.invite.valid', date=_short_date(inv["expires_at"]))}</p>""",
     )
 
 
@@ -3345,9 +3357,8 @@ def _sso_join(request, invite_id: int, who):
         label = escape(innlogg.LABELS.get(who.provider, ""))
         return _shell(
             request,
-            "Allerede i bruk",
-            f"<h1>{label}-kontoen er allerede i bruk</h1><p class=muted>Den er koblet til en "
-            "annen Sporløs-bruker. Åpne lenken i invitasjonen igjen og velg et passord i stedet.</p>",
+            _t("auth.invite.taken_title"),
+            _t('auth.invite.taken', a=label),
         )
     if res == "exists":
         return _invite_exists(request, inv["email"])
@@ -3363,7 +3374,7 @@ async def api_key_create(request):
     if not user:
         return RedirectResponse("/login", status_code=302)
     f = await request.form()
-    label = ((f.get("label") or "").strip() or "Uten navn")[:60]
+    label = ((f.get("label") or "").strip() or _t("account.key_unnamed"))[:60]
     new = store.create_api_key(user["tid"], label)
     request.session["new_api_key"] = new["key"]  # vises én gang på /app
     return RedirectResponse("/app", status_code=302)
@@ -3381,8 +3392,36 @@ async def api_key_revoke(request):
     return RedirectResponse("/app", status_code=302)
 
 
+_API_DOCS_CSS = """
+h1{font-size:2rem;letter-spacing:-.02em}h2{font-size:1.15rem;margin-top:2rem}
+pre{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.8rem;overflow-x:auto;font-size:.82rem}
+code{font-size:.88em}
+table{border-collapse:collapse;width:100%}td{padding:.3rem .5rem;border-bottom:1px solid var(--line);vertical-align:top;font-size:.9rem}
+.muted{font-size:.85rem;color:var(--muted)}"""
+
+
+def _api_docs_en(request) -> HTMLResponse:
+    brand = brands.current()
+    return HTMLResponse(
+        f"""<!doctype html><html lang={brand.lang}><meta charset=utf-8>
+<title>{apidocs_en.TITLE}</title>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<meta name=description content="{apidocs_en.DESCRIPTION}">
+<link rel="canonical" href="https://{brand.domain}/utviklere">
+{_BRAND_HEAD}
+<style>{_BRAND_CSS}{_CHROME_CSS}{_API_DOCS_CSS}</style>
+{_self_snippet(brand)}
+<div class=wrap>
+{_site_nav(request)}
+{apidocs_en.body(f"https://{brand.domain}")}</div>
+{_site_footer(brand)}"""
+    )
+
+
 async def utviklere(request):
     """API-dokumentasjon — kort nok til å limes inn i en KI-chat i sin helhet."""
+    if i18n.english():
+        return _api_docs_en(request)
     return HTMLResponse(
         f"""<!doctype html><html lang=no><meta charset=utf-8>
 <title>API — Sporløs</title>
@@ -3390,12 +3429,7 @@ async def utviklere(request):
 <meta name=description content="Les tallene dine via API, for rapporter, regneark og KI-verktøy. API-et gir bare summer.">
 <link rel="canonical" href="https://sporlos.no/utviklere">
 {_BRAND_HEAD}
-<style>{_BRAND_CSS}{_CHROME_CSS}
-h1{{font-size:2rem;letter-spacing:-.02em}}h2{{font-size:1.15rem;margin-top:2rem}}
-pre{{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:.8rem;overflow-x:auto;font-size:.82rem}}
-code{{font-size:.88em}}
-table{{border-collapse:collapse;width:100%}}td{{padding:.3rem .5rem;border-bottom:1px solid var(--line);vertical-align:top;font-size:.9rem}}
-.muted{{font-size:.85rem;color:var(--muted)}}</style>
+<style>{_BRAND_CSS}{_CHROME_CSS}{_API_DOCS_CSS}</style>
 {_SELF_SNIPPET}
 <div class=wrap>
 {_site_nav(request)}
@@ -4308,17 +4342,17 @@ async def sitemap(request):
     )
 
 
-_PERIODS = {"1": ("i dag", 1), "7": ("7 dager", 7), "30": ("30 dager", 30), "90": ("90 dager", 90)}
+# (catalog key, days). The label is looked up when a page is rendered.
+_PERIODS = {"1": ("period.tab.1", 1), "7": ("period.tab.7", 7), "30": ("period.tab.30", 30), "90": ("period.tab.90", 90)}
 # Longer than the raw events are kept: the site dashboards read the older days from the
 # stored per-day breakdowns (app/history.py). Kept out of _PERIODS so the overview,
 # the CSV export and the SEO page stay on what they can compute from raw events.
-_LONG_PERIODS = {"180": ("6 måneder", 180), "365": ("12 måneder", 365)}
+_LONG_PERIODS = {"180": ("period.tab.180", 180), "365": ("period.tab.365", 365)}
 _DASH_PERIODS = {**_PERIODS, **_LONG_PERIODS}
-_LONG_HINT = (
-    '<p class=hint style="margin:.2rem 0 .9rem">Dager eldre enn 90 dager vises fra lagrede '
-    "dagssummer per side, kilde, land, enhet og så videre. Enkelthendelsene er slettet. Trakter "
-    "og navigasjonsstier trenger enkelthendelsene og viser derfor bare de siste 90 dagene.</p>"
-)
+def _long_hint() -> str:
+    return _t("dash.long_hint")
+
+
 
 # Visningsnavn for AI-assistent-referrers (store.AI_SOURCES) — host uten www.
 _AI_NAMES = {
@@ -4350,35 +4384,52 @@ def _trial_expired(tenant: dict) -> bool:
 
 def _fmt_n(n: int) -> str:
     """Hele tall med hardt mellomrom som tusenskille: «12\u00a0345»."""
-    return f"{n:,}".replace(",", "\u00a0")
+    return f"{n:,}" if i18n.english() else f"{n:,}".replace(",", "\u00a0")
 
 
 def _fmt_dec(x, places: int = 1) -> str:
     """Desimaltall på norsk: «1,8» (desimalkomma)."""
-    return f"{float(x or 0):.{places}f}".replace(".", ",")
+    num = f"{float(x or 0):.{places}f}"
+    return num if i18n.english() else num.replace(".", ",")
 
 
 def _fmt_pct(x, places: int = 0) -> str:
     """Prosent på norsk: «74 %», «0,0 %» (desimalkomma, hardt mellomrom før %)."""
     num = _fmt_dec(x, places) if places else str(round(x or 0))
-    return f"{num}\u00a0%"
+    return _t("fmt.percent", n=num)
+
+
+# Values the store writes itself (Norwegian or canonical) and what the English front shows.
+_STORED_EN = {"direkte": "direct", "ukjent": "unknown", "Annet": "Other"}
+
+
+def _shown(value) -> str:
+    v = str(value)
+    return _STORED_EN.get(v, v) if i18n.english() else v
+
+
+def _country(name):
+    """Countries are stored in English."""
+    return _shown(name) if i18n.english() else country_no(name)
+
+
+def _device_name(key: str) -> str:
+    return _t(f"device.{key}") if key in ("desktop", "mobil", "tablet") else _shown(key)
 
 
 # Mål- og traktsteg lagres som path/event; vist som side/hendelse.
-_MATCH_TYPE_NO = {"path": "side", "event": "hendelse"}
+def _match_type(kind: str) -> str:
+    return _t(f"goals.type.{kind}") if kind in ("path", "event") else escape(kind)
 
-# Enhetstyper lagres kanonisk (useragent.py: desktop/mobil/tablet); bare visningen er norsk.
-_DEVICE_NO = {"desktop": "Datamaskin", "mobil": "Mobil", "tablet": "Nettbrett"}
-
-
+# Enhetstyper lagres kanonisk (useragent.py: desktop/mobil/tablet); bare visningen oversettes.
 def _devices_no(items: list[dict]) -> list[dict]:
-    """Ikon slås opp på den lagrede verdien FØR navnet byttes til norsk visningsnavn."""
-    return [{**d, "ikon": icons.device(str(d["k"])), "k": _DEVICE_NO.get(d["k"], d["k"])} for d in items]
+    """Ikon slås opp på den lagrede verdien FØR navnet byttes til visningsnavn."""
+    return [{**d, "ikon": icons.device(str(d["k"])), "k": _device_name(str(d["k"]))} for d in items]
 
 
 def _fmt_kr(cents: int, currency: str = "NOK") -> str:
     """Øre → hele kroner for visning. Andre valutaer får koden som suffiks."""
-    return f"{_fmt_n(round(cents / 100))} {'kr' if currency == 'NOK' else currency}"
+    return f"{_fmt_n(round(cents / 100))} {_t('fmt.kr') if currency == 'NOK' else currency}"
 
 
 def _safe_filename(s: str) -> str:
@@ -4640,24 +4691,44 @@ _CHART_JS = """<script>
 </script>"""
 
 
+def _chart_js() -> str:
+    """_CHART_JS with the number locale and the two words of the hover box."""
+    js = _CHART_JS
+    if i18n.english():
+        js = js.replace("' unike besøkende \\u00b7 '",
+                        f"(p[3] === 1 ? ' {_t('chart.visitors_one')}' : ' {_t('chart.visitors').strip()}') + ' \\u00b7 '")
+        js = js.replace("' visninger'",
+                        f"(p[4] === 1 ? ' {_t('chart.views_one')}' : ' {_t('chart.views').strip()}')")
+    for key, source in (("chart.locale", "nb-NO"), ("chart.visitors", " unike besøkende "),
+                        ("chart.views", " visninger")):
+        js = js.replace(source, _t(key))
+    return js
+
+
 def _bot_name(agent: str, cls: str) -> str:
     """Display name for a bot_daily agent: canonical names as they are, the bare
     tokens (an unnamed robot) spelled out in Norwegian."""
     if agent == "empty":
-        return "tom user-agent"
+        return _t('bots.agent.empty')
     if agent == "webdriver":
-        return "automatisert nettleser (webdriver)"
+        return _t('bots.agent.webdriver')
     if agent == "burst":
-        return "skraper (mange nye besøk på sekunder)"
+        return _t('bots.agent.burst')
     if agent == "catalogue":
-        return "katalog-skraper (én side hver, ingen kilde)"
+        return _t('bots.agent.catalogue')
     if agent == "fake-ua":
-        return "falsk user-agent"
+        return _t('bots.agent.fake_ua')
     if agent == "fake-referrer":
-        return "falsk søkemotor-referrer"
+        return _t('bots.agent.fake_referrer')
     if cls in ("datacenter", "agent") or is_named_agent(agent):
         return agent
-    return f"ukjent («{agent}»)"
+    return _t('bots.agent.unknown', a=agent)
+
+
+def _bot_class(cls: str, short: bool = False) -> str:
+    if i18n.english():
+        return (BOT_CLASS_SHORT_EN if short else BOT_CLASSES_EN).get(cls, cls)
+    return (BOT_CLASS_SHORT if short else BOT_CLASSES).get(cls, cls)
 
 
 def _bots_html(site_id: int, days: int, label: str, *, always: bool = False) -> str:
@@ -4672,7 +4743,7 @@ def _bots_html(site_id: int, days: int, label: str, *, always: bool = False) -> 
     # Counting started recently: a longer period holds no older robot data, so say so
     # instead of letting 7, 30 and 90 days look stuck on the same number.
     since = (
-        f" Roboter telles fra {_no_date(first)}, så perioden har ikke tall fra før det."
+        _t('bots.counted_from', a=_no_date(first))
         if first and first > store._bot_days(days)[0] else ""
     )
 
@@ -4686,7 +4757,7 @@ def _bots_html(site_id: int, days: int, label: str, *, always: bool = False) -> 
                 f'<tr><td title="{escape(k)}" style="background:linear-gradient(90deg,'
                 f'var(--bar) {pct:.0f}%,transparent {pct:.0f}%);border-radius:4px;padding-left:.45rem">'
                 f"{escape(k)}</td>"
-                + (f'<td class=cls>{escape(BOT_CLASS_SHORT.get(i["class"], i["class"]))}</td>' if cls_col else "")
+                + (f'<td class=cls>{escape(_bot_class(i["class"], short=True))}</td>' if cls_col else "")
                 + f'<td style="text-align:right">{_fmt_n(i["n"])}</td></tr>'
             )
         return out
@@ -4694,9 +4765,9 @@ def _bots_html(site_id: int, days: int, label: str, *, always: bool = False) -> 
     if b["total"]:
         stat = (
             '<div class=bstat>'
-            f'<div><b class=tot>{_fmt_n(b["total"])}</b><small>treff fra roboter</small></div>'
+            f'<div><b class=tot>{_fmt_n(b["total"])}</b><small>{_tn('bots.hits_from', b["total"])}</small></div>'
             + "".join(
-                f'<div><b>{_fmt_n(c["n"])}</b><small>{escape(BOT_CLASSES.get(c["class"], c["class"]))}</small></div>'
+                f'<div><b>{_fmt_n(c["n"])}</b><small>{escape(_bot_class(c["class"]))}</small></div>'
                 for c in b["classes"]
             )
             + "</div>"
@@ -4705,24 +4776,26 @@ def _bots_html(site_id: int, days: int, label: str, *, always: bool = False) -> 
         path_rows = rows(b["ai_paths"], lambda i: i["path"], False)
         body = stat + (
             '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem">'
-            "<div><table><tr><th>Robot</th><th>Type</th><th style='text-align:right'>Treff</th></tr>"
+            f"<div><table><tr><th>{_t('bots.th_robot')}</th><th>{_t('bots.th_type')}</th><th style='text-align:right'>{_t('bots.th_hits')}</th></tr>"
             f"{agent_rows}</table></div>"
-            "<div><table><tr><th>Sider KI-crawlere leser</th><th style='text-align:right'>Treff</th></tr>"
-            f"{path_rows or '<tr><td>ingen KI-crawlere i perioden</td><td></td></tr>'}</table></div>"
+            f"<div><table><tr><th>{_t('bots.th_ai_pages')}</th><th style='text-align:right'>{_t('bots.th_hits')}</th></tr>"
+            f"{path_rows or '<tr><td>' + _t("bots.no_ai") + '</td><td></td></tr>'}</table></div>"
             "</div>"
         )
     else:
-        body = f'<p style="color:var(--muted);font-size:.9rem">Ingen roboter registrert i {escape(label.lower())}.</p>'
+        body = _t('bots.none', a=escape(label.lower()))
     return (
-        '<h3 id=roboter>Roboter og KI-agenter</h3>'
-        "<p class=hint>Trafikk som ikke er mennesker: søkemotorer, KI-crawlere, KI-agenter, "
-        "lenkeforhåndsvisninger og skript. Telles ikke med i besøkstallene over. Roboter telles "
-        f"i treff, ikke som unike besøkende.{since}</p>"
+        (_BOTS_EN_CSS if i18n.english() else "")
+        + _t('bots.hint', a=_t('bots.h3'), b=since)
         + body
-        + '<p style="color:var(--muted);font-size:.78rem;margin:.7rem 0 0">Forbehold: Sporløs ser bare '
-        "roboter som kjører JavaScript. De fleste KI-crawlere gjør ikke det, så de er undertalt her. "
-        "Måling på serversiden ville ha fanget alle.</p>"
+        + _t('bots.caveat')
     )
+
+
+# On a phone the English robot names («empty user-agent») wrap instead of being cut off.
+_BOTS_EN_CSS = (
+    "<style>@media(max-width:560px){.bots td:first-child{white-space:normal;overflow-wrap:break-word}}</style>"
+)
 
 
 def _goals_html(goals, public_id, *, editable=True, extra=""):
@@ -4730,13 +4803,13 @@ def _goals_html(goals, public_id, *, editable=True, extra=""):
     buttons and the add form) and the public demo page (read-only: no forms)."""
     goal_rows = "".join(
         f'<tr><td>{escape(g["name"])} <small style="color:var(--muted)">'
-        f'({_MATCH_TYPE_NO.get(g["match_type"], escape(g["match_type"]))}: {escape(g["match_value"])})</small></td>'
+        f'({_match_type(g["match_type"])}: {escape(g["match_value"])})</small></td>'
         f'<td>{_fmt_n(g["completions"])}</td><td>{_fmt_pct(g["rate"], 1)}</td>'
         + (
             f'<td><form method=post action="/app/goals/delete" style="display:inline">'
             f'<input type=hidden name=site value="{escape(public_id)}">'
             f'<input type=hidden name=goal_id value="{g["id"]}">'
-            '<button title="Slett" style="background:none;border:0;color:var(--err);cursor:pointer">✕</button>'
+            f'<button title="{_t('common.delete')}" style="background:none;border:0;color:var(--err);cursor:pointer">✕</button>'
             "</form></td>"
             if editable else ""
         )
@@ -4747,19 +4820,18 @@ def _goals_html(goals, public_id, *, editable=True, extra=""):
     form = (
         '<form method=post action="/app/goals" style="display:flex;gap:.4rem;flex-wrap:wrap;margin:.5rem 0;font-size:.9rem">'
         f'<input type=hidden name=site value="{escape(public_id)}">'
-        '<input name=name placeholder="Navn (f.eks. Påmelding)" required style="flex:1;min-width:8rem;padding:.4rem;border:1px solid #ccc;border-radius:6px">'
-        '<select name=match_type style="padding:.4rem;border:1px solid #ccc;border-radius:6px"><option value=event>Hendelse</option><option value=path>Side</option></select>'
-        '<input name=match_value placeholder="signup eller /takk" required style="flex:1;min-width:8rem;padding:.4rem;border:1px solid #ccc;border-radius:6px">'
-        '<button style="background:#1a1a1a;color:#fff;border:0;padding:0 .8rem;border-radius:6px;cursor:pointer">Legg til mål</button>'
+        f'<input name=name placeholder="{_t('goals.name_ph')}" required style="flex:1;min-width:8rem;padding:.4rem;border:1px solid #ccc;border-radius:6px">'
+        f'<select name=match_type style="padding:.4rem;border:1px solid #ccc;border-radius:6px"><option value=event>{_t('goals.type.event_cap')}</option><option value=path>{_t('goals.type.path_cap')}</option></select>'
+        f'<input name=match_value placeholder="{_t('goals.value_ph')}" required style="flex:1;min-width:8rem;padding:.4rem;border:1px solid #ccc;border-radius:6px">'
+        f'<button style="background:#1a1a1a;color:#fff;border:0;padding:0 .8rem;border-radius:6px;cursor:pointer">{_t('goals.add')}</button>'
         "</form>"
     )
     return (
-        "<h3>Mål</h3>"
-        '<p class=hint>Et mål teller besøkende som når noe du bryr deg om: en side '
-        "(f.eks. <code>/takk</code>) eller en hendelse (f.eks. <code>signup</code>). "
-        "Andel er hvor stor del av de besøkende i perioden som nådde målet.</p>"
-        f"<table class=gf><tr><th>Mål</th><th>Fullført</th><th>Andel</th>{'<th></th>' if editable else ''}</tr>"
-        f"{goal_rows or '<tr><td>ingen mål enda</td>' + empty_cells + '</tr>'}</table>"
+        _t("goals.head")
+        + f"<table class=gf><tr><th>{_t('goals.th_goal')}</th><th>{_t('goals.th_done')}</th>"
+        f"<th>{_t('common.share')}</th>{'<th></th>' if editable else ''}</tr>"
+        + (goal_rows or "<tr><td>" + _t("goals.empty") + "</td>" + empty_cells + "</tr>")
+        + "</table>"
         + extra
         + (form if editable else "")
     )
@@ -4771,7 +4843,7 @@ def _funnels_html(funnels, public_id, *, editable=True):
     for fu in funnels:
         steprows = "".join(
             f'<tr><td>{i + 1}. {escape(st["value"])} '
-            f'<small style="color:var(--muted)">({_MATCH_TYPE_NO.get(st["type"], escape(st["type"]))})</small></td>'
+            f'<small style="color:var(--muted)">({_match_type(st["type"])})</small></td>'
             f'<td>{_fmt_n(st["count"])}</td><td>{_fmt_pct(st["rate"])}</td></tr>'
             for i, st in enumerate(fu["steps"])
         )
@@ -4781,33 +4853,29 @@ def _funnels_html(funnels, public_id, *, editable=True):
                 '<form method=post action="/app/funnels/delete" style="display:inline">'
                 f'<input type=hidden name=site value="{escape(public_id)}">'
                 f'<input type=hidden name=funnel_id value="{fu["id"]}">'
-                '<button title="Slett" style="background:none;border:0;color:var(--err);cursor:pointer">✕</button></form>'
+                f'<button title="{_t('common.delete')}" style="background:none;border:0;color:var(--err);cursor:pointer">✕</button></form>'
                 if editable else ""
             )
             + f"<table class=gf>{steprows}</table></div>"
         )
     if not frows:
         frows = (
-            '<p style="color:var(--muted);font-size:.9rem">Ingen trakter ennå. '
-            "Eksempel: <code>/</code>, <code>/priser</code>, <code>signup</code> "
-            "viser hvor mange som går hele veien, og hvor de faller fra.</p>"
+            _t('funnels.empty')
         )
     form = (
         '<form method=post action="/app/funnels" style="margin:.5rem 0;font-size:.9rem">'
         f'<input type=hidden name=site value="{escape(public_id)}">'
-        '<input name=name placeholder="Navn (f.eks. Kjøpstrakt)" required '
+        f'<input name=name placeholder="{_t('funnels.name_ph')}" required '
         'style="padding:.4rem;border:1px solid #ccc;border-radius:6px;width:100%;box-sizing:border-box;margin-bottom:.4rem">'
-        '<textarea name=steps required rows=4 placeholder="Ett steg per linje, i rekkefølge:&#10;/&#10;/priser&#10;signup" '
+        f'<textarea name=steps required rows=4 placeholder="{_t('funnels.steps_ph')}" '
         'style="width:100%;box-sizing:border-box;padding:.4rem;border:1px solid #ccc;border-radius:6px;font:inherit"></textarea>'
-        '<button style="background:#1a1a1a;color:#fff;border:0;padding:.4rem .8rem;border-radius:6px;cursor:pointer;margin-top:.4rem">Lag trakt</button>'
-        '<div style="color:var(--muted);font-size:.8rem">En linje som starter med / er en side, ellers en hendelse. Minst 2 steg.</div>'
+        f'<button style="background:#1a1a1a;color:#fff;border:0;padding:.4rem .8rem;border-radius:6px;cursor:pointer;margin-top:.4rem">{_t('funnels.create')}</button>'
+        f'<div style="color:var(--muted);font-size:.8rem">{_t('funnels.rule')}</div>'
         "</form>"
     )
     return (
-        "<h3>Trakter</h3>"
-        '<p class=hint>En trakt følger besøk gjennom faste steg (sider eller hendelser) og viser '
-        "hvor mange som faller fra mellom hvert steg. Prosenten er andelen av dem som startet.</p>"
-        f"{frows}"
+        _t("funnels.head")
+        + frows
         + (form if editable else "")
     )
 
@@ -4837,11 +4905,11 @@ def _ecom_html(site_id, days, *, always=False):
         stat = (
             '<div style="display:flex;gap:.6rem 1.8rem;flex-wrap:wrap;margin:.4rem 0 1rem">'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_kr(rev, dom)}</div>'
-            f'<small style="color:var(--muted)">omsetning</small> {_delta(rev, prev_rev)}</div>'
+            f'<small style="color:var(--muted)">{_t('ecom.revenue')}</small> {_delta(rev, prev_rev)}</div>'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_n(orders)}</div>'
-            f'<small style="color:var(--muted)">ordrer</small> {_delta(orders, prev_orders)}</div>'
+            f'<small style="color:var(--muted)">{_tn('ecom.orders', orders)}</small> {_delta(orders, prev_orders)}</div>'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_kr(aov, dom)}</div>'
-            f'<small style="color:var(--muted)">snittordre</small> {_delta(aov, prev_aov)}</div>'
+            f'<small style="color:var(--muted)">{_t('ecom.aov')}</small> {_delta(aov, prev_aov)}</div>'
             "</div>"
         )
         prod_rows = "".join(
@@ -4851,7 +4919,7 @@ def _ecom_html(site_id, days, *, always=False):
             for p in store.top_products(site_id, days, dom)
         )
         src_rows = "".join(
-            f"<tr><td>{escape(sr['src'])}</td>"
+            f"<tr><td>{escape(_shown(sr['src']))}</td>"
             f"<td style='text-align:right;color:var(--muted)'>{_fmt_n(sr['orders'])}</td>"
             f"<td style='text-align:right'>{_fmt_kr(sr['revenue_cents'], dom)}</td></tr>"
             for sr in store.revenue_by_source(site_id, days, dom)
@@ -4862,25 +4930,23 @@ def _ecom_html(site_id, days, *, always=False):
         pay_html = ""
         if any(pr["method"] != "ukjent" for pr in pay):
             pay_rows = "".join(
-                f"<tr><td>{escape(pr['method'])}</td>"
+                f"<tr><td>{escape(_shown(pr['method']))}</td>"
                 f"<td style='text-align:right;color:var(--muted)'>{_fmt_n(pr['orders'])}</td>"
                 f"<td style='text-align:right'>{_fmt_kr(pr['revenue_cents'], dom)}</td></tr>"
                 for pr in pay
             )
             pay_html = (
-                "<div><table><tr><th>Betalingsmåte</th><th style='text-align:right'>Ordrer</th>"
-                f"<th style='text-align:right'>Omsetning</th></tr>{pay_rows}</table></div>"
+                f"<div><table><tr><th>{_t('ecom.th_method')}</th><th style='text-align:right'>{_t('ecom.th_orders')}</th>"
+                f"<th style='text-align:right'>{_t('ecom.th_revenue')}</th></tr>{pay_rows}</table></div>"
             )
         tables = (
             '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem">'
-            "<div><table><tr><th>Produkt</th><th style='text-align:right'>Antall</th>"
-            f"<th style='text-align:right'>Omsetning</th></tr>"
-            f"{prod_rows or '<tr><td>kjøp uten produktlinjer</td><td></td><td></td></tr>'}</table></div>"
-            "<div><table><tr><th>Kilde</th><th style='text-align:right'>Ordrer</th>"
-            f"<th style='text-align:right'>Omsetning</th></tr>{src_rows}</table>"
-            '<p style="color:var(--muted);font-size:.78rem;margin:.4rem 0 0">Kilde er besøkerens '
-            "første kilde samme døgn (UTC). Besøks-hashen byttes ved midnatt, så et kjøp kobles "
-            "aldri til en kilde fra et annet døgn.</p>"
+            f"<div><table><tr><th>{_t('ecom.th_product')}</th><th style='text-align:right'>{_t('ecom.th_count')}</th>"
+            f"<th style='text-align:right'>{_t('ecom.th_revenue')}</th></tr>"
+            f"{prod_rows or '<tr><td>' + _t("ecom.no_items") + '</td><td></td><td></td></tr>'}</table></div>"
+            f"<div><table><tr><th>{_t('ecom.th_source')}</th><th style='text-align:right'>{_t('ecom.th_orders')}</th>"
+            f"<th style='text-align:right'>{_t('ecom.th_revenue')}</th></tr>{src_rows}</table>"
+            f"{_t('ecom.source_note')}"
             "</div>"
             f"{pay_html}"
             "</div>"
@@ -4888,18 +4954,13 @@ def _ecom_html(site_id, days, *, always=False):
         other_orders = ec["orders"] - orders
         if other_orders:
             tables += (
-                f'<p style="color:var(--muted);font-size:.8rem">+ {other_orders} '
-                "ordrer i andre valutaer — full liste i API-et.</p>"
+                _t('ecom.other_currency_one' if other_orders == 1 else 'ecom.other_currencies', a=other_orders)
             )
         body = stat + tables
     else:
-        body = '<p style="color:var(--muted);font-size:.9rem">Ingen kjøp i perioden.</p>'
+        body = _t('ecom.none')
     return (
-        "<h3>E-handel</h3>"
-        "<p class=hint>Kjøp sendes med <code>sporlos('purchase', {…})</code>: bare beløp, valuta, "
-        "produktnavn, antall og betalingsmåte. Ingen ordre-ID eller kundedata. Tallene kommer fra "
-        "nettleseren og er veiledende, ikke regnskapsgrunnlag. "
-        '<a href="/utviklere">Slik sender du kjøp</a>.</p>'
+        _t("ecom.head")
         + body
     )
 
@@ -4916,33 +4977,24 @@ def _stat_table(items, key, icon=None):
     for i in items:
         pct = i["n"] / mx * 100
         ic = i.get("ikon") or (icon(str(i[key])) if icon else "")
+        name = _shown(i[key])
         rows += (
-            f'<tr><td title="{escape(str(i[key]))}" style="background:linear-gradient(90deg,'
+            f'<tr><td title="{escape(name)}" style="background:linear-gradient(90deg,'
             f'var(--bar) {pct:.0f}%,transparent {pct:.0f}%);border-radius:4px;padding-left:.45rem">'
-            f'{ic}{escape(str(i[key]))}</td><td>{_fmt_n(i["n"])}</td></tr>'
+            f'{ic}{escape(name)}</td><td>{_fmt_n(i["n"])}</td></tr>'
         )
-    return f"<table>{rows or '<tr><td>ingen data enda</td></tr>'}</table>"
+    return f"<table>{rows or '<tr><td>' + _t('common.no_data') + '</td></tr>'}</table>"
 
 
-_SESSION_TITLE = "Et besøk slutter etter 30 minutter uten aktivitet."
-_BOUNCE_TITLE = "Andel besøk med bare én sidevisning. Lavere er bedre."
-_DEPTH_TITLE = "Gjennomsnittlig antall sider per besøk."
-_VS_LABEL = {"1": "i går", "7": "de 7 dagene før", "30": "de 30 dagene før", "90": "de 90 dagene før",
-             "180": "de 6 månedene før", "365": "de 12 månedene før"}
-_PERIOD_PHRASE = {"1": "i dag", "7": "siste 7 dager", "30": "siste 30 dager", "90": "siste 90 dager",
-                  "180": "siste 6 måneder", "365": "siste 12 måneder"}
-
-
-def _visitors_label(days: int) -> str:
+def _visitors_label(days: int, count: int) -> str:
     """Over flere dager er tallet en sum av unike per dag (vi følger ingen over døgnet)."""
-    return "unike besøkende" if days == 1 else "unike besøkende (summert per dag)"
+    return _tn("kpi.visitors" if days == 1 else "kpi.visitors_summed", count)
 
 
 def _visitors_title(days: int) -> str:
     if days == 1:
-        return "Vi følger ingen på tvers av dager."
-    return ("Summen av unike besøkende per dag. Vi følger ingen på tvers av dager, "
-            "så samme person telles én gang per dag.")
+        return _t("kpi.visitors_title_day")
+    return _t("kpi.visitors_title")
 
 
 def _delta(now, before, invert=False):
@@ -4953,15 +5005,14 @@ def _delta(now, before, invert=False):
     if abs(pct) > 500:
         # «↑ 1862 %» sier bare at forrige periode var nesten tom (typisk ny site
         # i 90-dagers-visning) — det er støy, ikke innsikt.
-        return ('<small class="d d0" title="forrige periode hadde for lite data '
-                'til meningsfull sammenligning">—</small>')
+        return (_t('delta.thin'))
     if pct == 0:
-        return '<small class="d d0" title="mot forrige periode">±0\u00a0%</small>'
+        return f'<small class="d d0" title="{_t("delta.vs")}">±{_fmt_pct(0)}</small>'
     up = pct > 0
     good = (not up) if invert else up
     return (
-        f'<small class="d {"dg" if good else "dr"}" title="mot forrige periode">'
-        f'{"↑" if up else "↓"} {abs(pct)}\u00a0%</small>'
+        f'<small class="d {"dg" if good else "dr"}" title="{_t("delta.vs")}">'
+        f'{"↑" if up else "↓"} {_fmt_pct(abs(pct))}</small>'
     )
 
 
@@ -4971,14 +5022,14 @@ def _siden(ts):
         return None
     sek = (datetime.now(timezone.utc) - ts).total_seconds()
     if sek < 90:
-        return "for et øyeblikk siden"
+        return _t('ago.moment')
     if sek < 3600:
-        return f"for {int(sek // 60)} min siden"
+        return _t('ago.minutes', a=int(sek // 60))
     if sek < 86400:
         t = int(sek // 3600)
-        return f"for {t} time{'r' if t != 1 else ''} siden"
+        return _t("ago.hour") if t == 1 else _t("ago.hours", n=t)
     d = int(sek // 86400)
-    return f"for {d} dag{'er' if d != 1 else ''} siden"
+    return _t("ago.day") if d == 1 else _t("ago.days", n=d)
 
 
 # «Forseglet»-badgen (Segl × Presisjon fra design-runde 2): dobbel ring m/ luft
@@ -4994,6 +5045,22 @@ def _segl_badge(size=26, card="var(--card)"):
     )
 
 
+def _seal_hash(rollup_hash) -> str:
+    """The first characters of a seal. English pages wrap them so that a phone can hide them."""
+    shown = f"{escape((rollup_hash or '')[:12])}…"
+    return f"<span class=vh>{shown}</span>" if i18n.english() else shown
+
+
+# On a phone the English column heads «Unique» and «Views» need the room the seal hash takes.
+# The narrowest phones have no room for the proof link either.
+_VERIFY_EN_CSS = (
+    "<style>@media(max-width:560px){.vt .vh{display:none}"
+    ".vt th:first-child,.vt td:first-child{width:3.6rem}"
+    ".vt th:nth-child(4),.vt td:nth-child(4){width:2.5rem}.vt th{font-size:.74rem}}"
+    "@media(max-width:385px){.vt th:nth-child(4),.vt td:nth-child(4){display:none}}</style>"
+)
+
+
 def _verify_table(rollups, public_id=None):
     """Forseglede dagstall m/ status. Med public_id lenkes hver dag til /proof
     (nedlastbart bevis) og hver forankring til en uavhengig kjede-utforsker."""
@@ -5003,21 +5070,22 @@ def _verify_table(rollups, public_id=None):
         if r.get("txid"):
             status = (
                 f'<a href="https://whatsonchain.com/tx/{escape(str(r["txid"]))}" '
-                'title="Se forankrings-transaksjonen på en uavhengig utforsker" '
-                'style="color:var(--ok);text-decoration:none">✓ forankret ↗</a>'
+                f'title="{_t('verify.tx_title')}" '
+                f'style="color:var(--ok);text-decoration:none">{_t('verify.anchored_link')}</a>'
             )
         else:
-            status = '<span title="Seglet er laget — venter på neste forankring til kjeden">venter</span>'
+            status = _t('verify.pending')
         proof_link = ""
         if public_id and r.get("rollup_hash"):
             proof_link = (
-                f' <a href="/proof?site={escape(public_id)}&day={day}" title="Last ned bevis (JSON)" '
-                'style="font-size:.72rem">bevis</a>'
+                f' <a href="/proof?site={escape(public_id)}&day={day}" title="{_t('verify.proof_title')}" '
+                f'style="font-size:.72rem">{_t('verify.proof_link')}</a>'
             )
+        # «22 Dec 2026» is cut off in this narrow column on a phone, and the table only holds 14 days.
         rows.append(
-            f"<tr><td>{escape(day)}</td><td>{_fmt_n(r['visitors'])}</td><td>{_fmt_n(r['pageviews'])}</td>"
+            f"<tr><td>{escape(_short_date(day) if i18n.english() else day)}</td><td>{_fmt_n(r['visitors'])}</td><td>{_fmt_n(r['pageviews'])}</td>"
             f'<td style="font-family:monospace;font-size:.72rem;color:var(--muted)">'
-            f"{escape((r['rollup_hash'] or '')[:12])}…{proof_link}</td>"
+            f"{_seal_hash(r['rollup_hash'])}{proof_link}</td>"
             f"<td>{status}</td></tr>"
         )
     rr = "".join(rows)
@@ -5028,31 +5096,17 @@ def _verify_table(rollups, public_id=None):
             '<span style="display:inline-flex;align-items:center;gap:.4rem;border:1px solid var(--line);'
             'border-radius:999px;padding:.22rem .7rem .22rem .45rem;font-size:.72rem;color:var(--muted);'
             f'background:var(--bg);float:right">{_segl_badge(16, "var(--bg)")}'
-            f"{anchored}/{len(rollups)} forankret</span>"
+            f"{anchored}/{len(rollups)}{_t('verify.anchored')}"
         )
     howto = (
-        '<details style="margin-top:.6rem"><summary>Hvordan etterprøver jeg dette selv?</summary>'
-        '<ol style="color:var(--muted);font-size:.85rem;margin:.6rem 0 .2rem;padding-left:1.3rem">'
-        "<li><b>Last ned beviset</b> for en dag (lenken ved seglet). Det inneholder dagens tall "
-        "nøyaktig slik de ble forseglet.</li>"
-        "<li><b>Regn ut seglet selv:</b> sha256 av tallene (kanonisk JSON, oppskrift i beviset) "
-        "skal gi nøyaktig samme hash som står her.</li>"
-        "<li><b>Følg Merkle-stien</b> i beviset opp til roten. Hvert steg er én sha256.</li>"
-        "<li><b>Slå opp transaksjonen</b> på en uavhengig utforsker (lenken i Status-kolonnen): "
-        "roten ligger i OP_RETURN-feltet, tidsstemplet av et nettverk vi ikke kontrollerer.</li>"
-        "</ol>"
-        '<p style="color:var(--muted);font-size:.85rem;margin:.4rem 0 .2rem">Endres ett eneste tall '
-        "i ettertid, stemmer ikke seglet i steg 2. Det er hele poenget. Du trenger ikke stole på "
-        "oss, bare på sha256.</p></details>"
+        _t("verify.howto")
     )
     return (
+        f"{_VERIFY_EN_CSS if i18n.english() else ''}"
         f"<h3>{badge}<span style='display:inline-flex;align-items:center;gap:.5rem'>"
-        f"{_segl_badge(22)}Verifiserbare tall</span></h3>"
-        '<p style="color:var(--muted);font-size:.85rem">Hver dags tall får et kryptografisk segl som '
-        "lagres i en offentlig blokkjede. Etter det kan ingen, heller ikke vi, endre tallene uten at "
-        "det synes. Med i alle planer.</p>"
-        '<table class=vt><tr><th>Dag</th><th>Unike</th><th>Visn.</th><th>Segl</th><th>Status</th></tr>'
-        f"{rr or '<tr><td>ingen forseglede dager enda — første segl lages i natt</td><td></td><td></td><td></td><td></td></tr>'}</table>"
+        f"{_segl_badge(22)}{_t('verify.h3')}</span></h3>"
+        f"{_t('verify.intro')}"
+        f"{rr or '<tr><td>' + _t('verify.empty') + '</td><td></td><td></td><td></td><td></td></tr>'}</table>"
         f"{howto}"
     )
 
@@ -5067,6 +5121,8 @@ def _fmt_bucket(bucket, unit: str, win_start: date | None = None, today: date | 
     win_start/today klipper uke-spennet til det dataene faktisk dekker — første
     og siste uke i et 90-dagers vindu er som regel delvise, og en etikett som
     påstår hel uke ville forklart et «stup» i grafen med feil premiss."""
+    if i18n.english():
+        return _fmt_bucket_en(bucket, unit, win_start, today)
     b = str(bucket)
     try:
         if unit == "hour":
@@ -5090,12 +5146,38 @@ def _fmt_bucket(bucket, unit: str, win_start: date | None = None, today: date | 
     return f"{_UKEDAGER[d.weekday()]} {d.day}. {_MND[d.month]}"
 
 
+def _fmt_bucket_en(bucket, unit: str, win_start: date | None = None, today: date | None = None) -> str:
+    """_fmt_bucket in English: «14:00–15:00», «Tue 8 July», «week 28 · 6–12 July»."""
+    b = str(bucket)
+    try:
+        if unit == "hour":
+            h = int(b[11:13])
+            return f"{h:02d}:00–{(h + 1) % 24:02d}:00"
+        d = date(int(b[:4]), int(b[5:7]), int(b[8:10]))
+    except (ValueError, IndexError):
+        return b
+    month = i18n.EN_MONTHS
+    if unit == "week":
+        start = max(d, win_start) if win_start else d
+        full_end = d + timedelta(days=6)
+        end = min(full_end, today) if today else full_end
+        partial = " so far" if (start > d or end < full_end) else ""
+        if start == end:
+            span = f"{start.day} {month[start.month - 1]}"
+        elif start.month == end.month:
+            span = f"{start.day}–{end.day} {month[end.month - 1]}"
+        else:
+            span = f"{start.day} {month[start.month - 1][:3]}–{end.day} {month[end.month - 1][:3]}"
+        return f"week {d.isocalendar()[1]} · {span}{partial}"
+    return f"{i18n.EN_WEEKDAYS[d.weekday()][:3]} {d.day} {month[d.month - 1]}"
+
+
 def _area_chart(series, width=880, height=170, days=7):
     """SVG-areagraf (unike per bucket): aksent-linje + gradientflate + interaktiv
     hover (crosshair + boble m/ tall for nærmeste bucket — se _CHART_JS).
     Rene rette segmenter — ærlig dataviz, ingen utjevning som lyver mellom punktene."""
     if not series:
-        return '<p class=muted style="font-size:.9rem">ingen data enda</p>'
+        return f'<p class=muted style="font-size:.9rem">{_t("common.no_data")}</p>'
     unit = "hour" if days == 1 else ("week" if days >= 60 else "day")
     pad_x, pad_top, pad_bot = 8, 14, 22
     peak = max((b["visitors"] for b in series), default=0) or 1
@@ -5128,6 +5210,8 @@ def _area_chart(series, width=880, height=170, days=7):
     if unit == "week" and days > 90:
         # A year of weeks starts and ends on the same week number; month + year says which.
         def _mnd(d):  # «nov. 2025», «mai 2026»
+            if i18n.english():
+                return f"{i18n.EN_MONTHS[d.month - 1][:3]} {d.year}"
             name = _MND[d.month]
             return f"{name if len(name) <= 4 else name[:3] + '.'} {d.year}"
         first, last = _mnd(win_start), _mnd(today)
@@ -5136,7 +5220,7 @@ def _area_chart(series, width=880, height=170, days=7):
         last = escape(_fmt_bucket(series[-1]["bucket"], unit).split(" · ")[0])
     else:
         first = escape(_fmt_bucket(series[0]["bucket"], unit))
-        last = "nå" if unit == "hour" else escape(_fmt_bucket(series[-1]["bucket"], unit))
+        last = _t("chart.now") if unit == "hour" else escape(_fmt_bucket(series[-1]["bucket"], unit))
     return (
         f"<div class=chartwrap data-w={width} data-h={height} data-pts='{escape(hover)}'>"
         f'<svg viewBox="0 0 {width} {height}" preserveAspectRatio="none" class=chart role=img>'
@@ -5149,7 +5233,7 @@ def _area_chart(series, width=880, height=170, days=7):
         f'<line class=cx x1=-9 x2=-9 y1="{pad_top - 6}" y2="{height - pad_bot}" '
         'style="stroke:var(--line)" stroke-width="1.5"/>'
         "</svg><div class=cdot hidden></div><div class=ctip hidden></div></div>"
-        f'<div class=axis><span>{first}</span><span>topp: {_fmt_n(peak)} besøkende</span><span>{last}</span></div>'
+        f'<div class=axis><span>{first}</span><span>{_tn('chart.peak', peak, n=_fmt_n(peak))}</span><span>{last}</span></div>'
     )
 
 
@@ -5177,7 +5261,7 @@ def _sparkline(series, width=96, height=26):
     area = f"{line} L{pts[-1][0]:.1f},{height - pad} L{pts[0][0]:.1f},{height - pad} Z"
     return (
         f'<svg viewBox="0 0 {width} {height}" class=spark preserveAspectRatio=none role=img '
-        f'aria-label="topp {peak} unike/dag">'
+        f'aria-label="{_t("chart.spark", n=peak)}">'
         f'<path d="{area}" fill="var(--accent)" fill-opacity=".13"/>'
         f'<path d="{line}" fill=none style="stroke:var(--accent)" stroke-width=1.7 '
         'stroke-linejoin=round stroke-linecap=round/></svg>'
@@ -5196,11 +5280,12 @@ def _public_stats_page(request, site, base_path, *, public_id, suffix, intro, ti
     if period not in _DASH_PERIODS:
         period = "7"
     label, days = _DASH_PERIODS[period]
+    label = _t(label)
 
     s = store.stats(site["id"], days)
     # Flagg slås opp på engelsk navn FØR oversettelse til norsk visningsnavn
     s["countries"] = [
-        {**c, "ikon": icons.flag(c["k"]), "k": country_no(c["k"])} for c in s["countries"]
+        {**c, "ikon": icons.flag(c["k"]), "k": _country(c["k"])} for c in s["countries"]
     ]
     s["devices"] = _devices_no(s["devices"])
     prev = store.kpis(site["id"], days, offset=1)
@@ -5219,10 +5304,7 @@ def _public_stats_page(request, site, base_path, *, public_id, suffix, intro, ti
             for tr in transitions[:8]
         )
         nav_html = (
-            '<div class="card block"><h3>Navigasjonsstier</h3>'
-            '<p class=muted style="font-size:.85rem;margin:.1rem 0 .4rem">De vanligste '
-            "overgangene fra side til side i samme besøk. Bare summer, aldri enkeltpersoner.</p>"
-            f"<table><tr><th>Fra → Til</th><th>Antall</th></tr>{nav_rows}</table></div>"
+            _t('public.paths', a=nav_rows)
         )
     camp_html = ""
     if s.get("campaigns"):
@@ -5233,8 +5315,7 @@ def _public_stats_page(request, site, base_path, *, public_id, suffix, intro, ti
             for c in s["campaigns"][:8]
         )
         camp_html = (
-            '<div class="card block"><h3>Kampanjer (UTM)</h3>'
-            f"<table><tr><th>Kilde / kampanje</th><th>Unike</th><th>Visninger</th></tr>{camp_rows}</table></div>"
+            _t('public.campaigns', a=camp_rows)
         )
 
     product_html = ""
@@ -5250,19 +5331,20 @@ def _public_stats_page(request, site, base_path, *, public_id, suffix, intro, ti
         )
 
     tabs = " ".join(
-        f'<a href="{base_path}?period={k}" class="{"on" if k == period else ""}">{escape(v[0])}</a>'
+        f'<a href="{base_path}?period={k}" class="{"on" if k == period else ""}">{escape(_t(v[0]))}</a>'
         for k, v in _DASH_PERIODS.items()
     )
 
+    brand = brands.current()
     return HTMLResponse(
-        f"""<!doctype html><html lang="no"><head><meta charset="utf-8">
+        f"""<!doctype html><html lang="{brand.lang}"><head><meta charset="utf-8">
 <title>{escape(title)}</title>
 <meta name=viewport content="width=device-width, initial-scale=1">
 <meta name=description content="{escape(description)}">
 <link rel="canonical" href="{escape(canonical)}">
 <meta property="og:title" content="{escape(title)}">
 <meta property="og:description" content="{escape(description)}">
-{_BRAND_HEAD}{_OG_META}
+{_BRAND_HEAD}{_og_meta(brand)}
 <style>{_BRAND_CSS}{_CHROME_CSS}{_DASH_CSS}
 .demobar{{background:var(--info-bg);border:1px solid var(--line);color:var(--info);border-radius:10px;
 padding:.6rem .9rem;font-size:.9rem;margin-bottom:1rem}}</style>
@@ -5273,45 +5355,45 @@ padding:.6rem .9rem;font-size:.9rem;margin-bottom:1rem}}</style>
 <div class=head><h1>{escape(site["domain"])} <span class=muted style="font-size:1rem;font-weight:400">· {escape(suffix)}</span></h1>
 <div class=tabs>{tabs}</div></div>
 <div class=kpis>
-  <div class="card kpi" title="{_visitors_title(days)}"><b>{_fmt_n(s['visitors'])}</b><span>{_visitors_label(days)}</span>{_delta(s['visitors'], prev['visitors'])}</div>
-  <div class="card kpi" title="{_SESSION_TITLE}"><b>{_fmt_n(s['sessions'])}</b><span>besøk</span>{_delta(s['sessions'], prev['sessions'])}</div>
-  <div class="card kpi"><b>{_fmt_n(s['pageviews'])}</b><span>sidevisninger</span>{_delta(s['pageviews'], prev['pageviews'])}</div>
-  <div class="card kpi" title="{_BOUNCE_TITLE}"><b>{_fmt_pct(s['bounce_rate'])}</b><span>fluktfrekvens</span>{_delta(s['bounce_rate'], prev['bounce_rate'], invert=True)}</div>
-  <div class="card kpi" title="{_DEPTH_TITLE}"><b>{_fmt_dec(s['views_per_session'])}</b><span>sider per besøk</span></div>
+  <div class="card kpi" title="{_visitors_title(days)}"><b>{_fmt_n(s['visitors'])}</b><span>{_visitors_label(days, s['visitors'])}</span>{_delta(s['visitors'], prev['visitors'])}</div>
+  <div class="card kpi" title="{_t('kpi.session_title')}"><b>{_fmt_n(s['sessions'])}</b><span>{_tn('kpi.visits', s['sessions'])}</span>{_delta(s['sessions'], prev['sessions'])}</div>
+  <div class="card kpi"><b>{_fmt_n(s['pageviews'])}</b><span>{_tn('kpi.pageviews', s['pageviews'])}</span>{_delta(s['pageviews'], prev['pageviews'])}</div>
+  <div class="card kpi" title="{_t('kpi.bounce_title')}"><b>{_fmt_pct(s['bounce_rate'])}</b><span>{_t('kpi.bounce')}</span>{_delta(s['bounce_rate'], prev['bounce_rate'], invert=True)}</div>
+  <div class="card kpi" title="{_t('kpi.depth_title')}"><b>{_fmt_dec(s['views_per_session'])}</b><span>{_t('kpi.depth')}</span></div>
 </div>
 <div class="card chartcard">
-<p class=muted style="font-size:.8rem;margin:.1rem 0 .6rem">Unike besøkende {_PERIOD_PHRASE[period]}, sammenlignet med {_VS_LABEL[period]}</p>
+<p class=muted style="font-size:.8rem;margin:.1rem 0 .6rem">{_t('chart.compared', period=_t('period.phrase.' + period), before=_t('period.vs.' + period))}</p>
 {chart}
 </div>
-{_LONG_HINT if period in _LONG_PERIODS else ""}
+{_long_hint() if period in _LONG_PERIODS else ""}
 <div class=grid>
-  <div class=card><h3>Topp sider</h3>{_stat_table(s['top_paths'], 'path')}</div>
-  <div class=card><h3>Topp kilder</h3><p class=hint>Hvor trafikken kommer fra. «direkte» betyr at adressen ble skrevet inn eller åpnet fra et bokmerke.</p>{_stat_table(s['top_sources'], 'src')}</div>
-  <div class=card><h3>Inngangssider</h3><p class=hint>Første side i besøket</p>{_stat_table(flow['entries'], 'path')}</div>
-  <div class=card><h3>Utgangssider</h3><p class=hint>Siste side før besøkeren gikk</p>{_stat_table(flow['exits'], 'path')}</div>
-  <div class=card><h3>Land</h3>{_stat_table(s['countries'], 'k')}</div>
-  <div class=card><h3>Fylke / region</h3>{_stat_table(s['regions'], 'k')}</div>
-  <div class=card><h3>Enheter</h3>{_stat_table(s['devices'], 'k')}</div>
-  <div class=card><h3>Nettlesere</h3>{_stat_table(s['browsers'], 'k', icons.browser)}</div>
-  <div class=card><h3>Operativsystemer</h3>{_stat_table(s['os'], 'k', icons.os)}</div>
+  <div class=card><h3>{_t('table.top_pages')}</h3>{_stat_table(s['top_paths'], 'path')}</div>
+  <div class=card><h3>{_t('table.top_sources')}</h3><p class=hint>{_t('table.sources_hint')}</p>{_stat_table(s['top_sources'], 'src')}</div>
+  <div class=card><h3>{_t('table.entries')}</h3><p class=hint>{_t('table.entries_hint')}</p>{_stat_table(flow['entries'], 'path')}</div>
+  <div class=card><h3>{_t('table.exits')}</h3><p class=hint>{_t('table.exits_hint')}</p>{_stat_table(flow['exits'], 'path')}</div>
+  <div class=card><h3>{_t('table.countries')}</h3>{_stat_table(s['countries'], 'k')}</div>
+  <div class=card><h3>{_t('table.regions')}</h3>{_stat_table(s['regions'], 'k')}</div>
+  <div class=card><h3>{_t('table.devices')}</h3>{_stat_table(s['devices'], 'k')}</div>
+  <div class=card><h3>{_t('table.browsers')}</h3>{_stat_table(s['browsers'], 'k', icons.browser)}</div>
+  <div class=card><h3>{_t('table.os')}</h3>{_stat_table(s['os'], 'k', icons.os)}</div>
 </div>
 {nav_html}
 {camp_html}
 {product_html}
 <div class="card block">{verify_html}</div>
 <div class="card block" style="text-align:center;padding:2rem">
-  <p style="margin:0 0 1rem;font-size:1.05rem"><b>Vil du ha dette for ditt nettsted?</b></p>
-  <a class="btn btn-accent" href="/signup">Prøv gratis i 30 dager</a>
-  <p class=fine style="margin-top:.7rem;color:var(--muted);font-size:.85rem">Uten kort</p>
+  <p style="margin:0 0 1rem;font-size:1.05rem"><b>{_t('public.cta')}</b></p>
+  <a class="btn btn-accent" href="/signup">{_t('auth.try_30')}</a>
+  <p class=fine style="margin-top:.7rem;color:var(--muted);font-size:.85rem">{_t('auth.no_card')}</p>
 </div>
-<p class=footnote>Cookieløs · ingen IP lagret · samtykkefri ·
-<a href="#" id=barstoggle>Vis/skjul søyler</a> ·
+<p class=footnote>{_t('common.footnote')} ·
+<a href="#" id=barstoggle>{_t('common.toggle_bars')}</a> ·
 Geo: <a href="https://db-ip.com">IP Geolocation by DB-IP</a> (CC BY 4.0)</p>
 </div>
-{_SITE_FOOTER}
+{_site_footer(brand)}
 {_BARS_JS}
-{_CHART_JS}
-{_SELF_SNIPPET}</body></html>""",
+{_chart_js()}
+{_self_snippet(brand)}</body></html>""",
         headers={"cache-control": "public, max-age=60"},
     )
 
@@ -5325,10 +5407,10 @@ def proof(request):
     public_id = request.query_params.get("site") or ""
     day = request.query_params.get("day") or ""
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
-        return JSONResponse({"error": "day må være YYYY-MM-DD"}, status_code=400)
+        return JSONResponse({"error": _t('api.bad_day')}, status_code=400)
     site = store.resolve_site(public_id) if public_id else None
     if not site:
-        return JSONResponse({"error": "ukjent site"}, status_code=404)
+        return JSONResponse({"error": _t('api.unknown_site')}, status_code=404)
     user = _user(request)
     allowed = (
         (user and site["tenant_id"] == user["tid"])
@@ -5336,10 +5418,10 @@ def proof(request):
         or public_id == os.environ.get("SPORLOS_DEMO_SITE", "6LIACtOSP-S7")
     )
     if not allowed:
-        return JSONResponse({"error": "ukjent site"}, status_code=404)  # ikke-eier ser ikke at den finnes
+        return JSONResponse({"error": _t('api.unknown_site')}, status_code=404)  # ikke-eier ser ikke at den finnes
     r = store.get_rollup(site["id"], day)
     if not r or not r.get("rollup_hash"):
-        return JSONResponse({"error": "ingen forseglet rollup for denne dagen"}, status_code=404)
+        return JSONResponse({"error": _t('proof.no_rollup')}, status_code=404)
 
     # Payload NØYAKTIG som i store.compute_rollup — sha256 av denne er seglet.
     # int()-coercion er semantisk viktig: DB-kolonnen kan gi 100.0 (float) tilbake,
@@ -5358,34 +5440,40 @@ def proof(request):
         mproof = None
     txid = r.get("txid")
     out = {
-        "hva": f"Verifiserings-bevis for {site['domain']} {day}, utstedt av Sporløs (sporlos.no).",
+        "hva": _t("proof.what", domain=site["domain"], day=day),
         "domain": site["domain"],
         "day": day,
         "payload": payload,
         "rollup_hash": r["rollup_hash"],
         "steg_1": "sha256(json.dumps(payload, sort_keys=True, separators=(', ', ': ')).encode()).hexdigest() == rollup_hash",
         "merkle": {
-            "steg_2": "RFC 6962-stil: blad = sha256(0x00 || bytes.fromhex(rollup_hash)); "
-                      "node = sha256(0x01 || venstre || høyre). Følg proof-stegene "
-                      "(right=true → søsken på høyre side) opp til root.",
+            "steg_2": _t('proof.step2'),
             "proof": mproof,
             "root": r.get("merkle_root"),
         },
         "kjede": {
-            "steg_3": "root ligger i OP_RETURN-feltet i transaksjonen under (prefiks 'SPORLOS'), "
-                      "tidsstemplet av BSV-nettverket.",
+            "steg_3": _t('proof.step3'),
             "txid": txid,
             "explorer": f"https://whatsonchain.com/tx/{txid}" if txid else None,
             "anchored_at": str(r["anchored_at"])[:19] if r.get("anchored_at") else None,
         }
         if txid
-        else {"status": "venter", "note": "Seglet er laget, men ikke forankret on-chain enda."},
+        else {"status": _t('proof.status_pending'), "note": _t('proof.note_pending')},
     }
+    if i18n.english():  # the same proof, under English names
+        chain = out["kjede"]
+        out = {
+            "what": out["hva"], "domain": out["domain"], "day": out["day"], "payload": out["payload"],
+            "rollup_hash": out["rollup_hash"], "step_1": out["steg_1"],
+            "merkle": {"step_2": out["merkle"]["steg_2"], "proof": out["merkle"]["proof"],
+                       "root": out["merkle"]["root"]},
+            "chain": {("step_3" if k == "steg_3" else k): v for k, v in chain.items()},
+        }
     return JSONResponse(
         out,
         headers={
             "content-disposition":
-                f'attachment; filename="sporlos-bevis-{_safe_filename(site["domain"])}-{day}.json"'
+                _t('proof.filename', a=_safe_filename(site["domain"]), b=day)
         },
     )
 
@@ -5396,16 +5484,15 @@ def demo(request):
     if not site:
         return _not_found_page(request)
     intro = (
-        "<div class=demobar>Dette er ekte tall for <b>sporlos.no</b>, målt med Sporløs uten "
-        "cookies og uten samtykkebanner. Kundene våre får det samme dashbordet.</div>"
+        _t('public.demo.intro')
     )
     return _public_stats_page(
         request, site, "/demo",
         public_id=os.environ.get("SPORLOS_DEMO_SITE", "6LIACtOSP-S7"),
         suffix="demo", intro=intro,
-        title="Demo: ekte tall for sporlos.no | Sporløs",
-        description="Ekte tall fra sporlos.no, målt med Sporløs uten cookies. Slik ser dashbordet ut.",
-        canonical="https://sporlos.no/demo",
+        title=_t('public.demo.title'),
+        description=_t('public.demo.description'),
+        canonical=f"https://{brands.current().domain}/demo",
         show_product=True,
     )
 
@@ -5419,10 +5506,10 @@ def public_dash(request):
     return _public_stats_page(
         request, site, f"/p/{escape(pid)}",
         public_id=pid,
-        suffix="offentlig statistikk", intro="",
-        title=f"{site['domain']} — offentlig statistikk | Sporløs",
-        description=f"Åpen statistikk for {site['domain']}, målt med Sporløs uten cookies og uten samtykkebanner.",
-        canonical=f"https://sporlos.no/p/{pid}",
+        suffix=_t("public.suffix"), intro="",
+        title=_t('public.title', a=site['domain']),
+        description=_t('public.description', a=site['domain']),
+        canonical=f"https://{brands.current().domain}/p/{pid}",
     )
 
 
@@ -5463,22 +5550,22 @@ def export_csv(request):
     import io
 
     buf = io.StringIO()
-    w = csv.writer(buf, delimiter=";")
+    w = csv.writer(buf, delimiter=_t("csv.delimiter"))
     if what == "tidsserie":
-        w.writerow(["dag", "unike besøkende", "sidevisninger"])
+        w.writerow([_t("csv.day"), _t("csv.visitors"), _t("csv.pageviews")])
         # Alltid dagsoppløsning i CSV (unit="day") — regneark aggregerer selv;
         # uke-buckets under en «dag»-header ville stille endret semantikken.
         for b in store.timeseries(site["id"], days, unit=None if days == 1 else "day"):
             w.writerow([b["bucket"], b["visitors"], b["pageviews"]])
     elif what in ("sider", "kilder", "land"):
-        w.writerow([what[:-1] if what != "land" else "land", "sidevisninger", "unike besøkende"])
+        w.writerow([_t(f"csv.column.{what}"), _t("csv.pageviews"), _t("csv.visitors")])
         for r in store.export_breakdown(site["id"], days, what):
-            k = country_no(r["k"]) if what == "land" else r["k"]
+            k = _country(r["k"]) if what == "land" else _shown(r["k"])
             w.writerow([_csv_cell(k), r["n"], r["u"]])
     else:
-        return PlainTextResponse("ukjent eksport", status_code=400)
+        return PlainTextResponse(_t("csv.unknown"), status_code=400)
 
-    fname = f"sporlos-{_safe_filename(site['domain'])}-{what}-{days}d.csv"
+    fname = f"{brands.current().slug}-{_safe_filename(site['domain'])}-{_t(f'csv.file.{what}')}-{days}d.csv"
     return Response(
         "\ufeff" + buf.getvalue(),  # BOM: Excel skal lese æøå riktig
         media_type="text/csv; charset=utf-8",
@@ -5492,7 +5579,7 @@ def _zip_response(stream, filename: str):
     compressed, so the gzip middleware is told to leave it alone (content-encoding set)."""
     guarded = data_export.start(stream)
     if guarded is None:
-        return PlainTextResponse("Det pågår flere eksporter akkurat nå. Prøv igjen om et minutt.",
+        return PlainTextResponse(_t('export.busy'),
                                  status_code=429, headers={"retry-after": "60"})
     return StreamingResponse(
         guarded, media_type="application/zip",
@@ -5502,7 +5589,8 @@ def _zip_response(stream, filename: str):
 
 
 def _export_name(label: str) -> str:
-    return f"sporlos-{_safe_filename(label)}-alle-data-{datetime.now(timezone.utc):%Y-%m-%d}.zip"
+    return (f"{brands.current().slug}-{_safe_filename(label)}-{_t('export.file_all')}-"
+            f"{datetime.now(timezone.utc):%Y-%m-%d}.zip")
 
 
 def export_all_site(request):
@@ -5513,7 +5601,7 @@ def export_all_site(request):
     site = store.resolve_site(request.query_params.get("site") or "")
     if not site or site["tenant_id"] != user["tid"]:
         return PlainTextResponse("not found", status_code=404)
-    return _zip_response(data_export.site_zip(site), _export_name(site["domain"]))
+    return _zip_response(data_export.site_zip(site, lang=brands.current().lang), _export_name(site["domain"]))
 
 
 def export_all_account(request):
@@ -5522,7 +5610,7 @@ def export_all_account(request):
     if not user:
         return RedirectResponse("/login", status_code=302)
     tenant = store.get_tenant(user["tid"]) or {}
-    return _zip_response(data_export.account_zip(user["tid"]), _export_name(tenant.get("name") or "konto"))
+    return _zip_response(data_export.account_zip(user["tid"], lang=brands.current().lang), _export_name(tenant.get("name") or _t("export.account")))
 
 
 def _export_link_tenant(params) -> tuple[int | None, bool]:
@@ -5539,30 +5627,26 @@ def export_link(request):
     download itself is a POST, so a mail scanner opening the link starts nothing."""
     tid, expired = _export_link_tenant(request.query_params)
     if tid is None:
-        msg = ("Lenken har gått ut. Logg inn, så finner du «Last ned alle data» på kontosiden."
-               if expired else
-               "Lenken er ugyldig, eller kontoen er allerede slettet. Er kontoen din i live, "
-               "finner du «Last ned alle data» på kontosiden når du er logget inn.")
+        msg = _t("export.link_expired") if expired else _t("export.link_bad")
         return _shell(
-            request, "Last ned dataene dine",
-            f'<h1>Last ned dataene dine</h1><p class=muted>{msg}</p>'
-            '<p class=muted><a href="/login">Logg inn</a></p>',
+            request, _t("export.h1"),
+            f'<h1>{_t("export.h1")}</h1><p class=muted>{msg}</p>'
+            f'<p class=muted><a href="/login">{_t("auth.log_in")}</a></p>',
             status_code=410 if expired else 404,
         )
     tenant = store.get_tenant(tid) or {}
     notice = store.deletion_notice(tid)
-    when = (f"<p class=muted>Kontoen slettes {_no_date(notice['delete_on'])}, hvis du ikke velger en plan.</p>"
+    when = (f"<p class=muted>{_t('export.when', date=_no_date(notice['delete_on']))}</p>"
             if notice else "")
     q = request.query_params
     hidden = "".join(f'<input type=hidden name={k} value="{escape(q.get(k) or "")}">' for k in ("tid", "exp", "t"))
     return _shell(
-        request, "Last ned dataene dine",
-        f"<h1>Last ned dataene dine</h1><p class=muted>Alt vi har lagret på kontoen "
-        f"<b>{escape(str(tenant.get('name') or ''))}</b>, som en ZIP med regnearkfiler (CSV). "
-        "En README i ZIP-en forklarer hver fil.</p>"
+        request, _t("export.h1"),
+        f"<h1>{_t('export.h1')}</h1>"
+        f"{_t('export.lede', company=escape(str(tenant.get('name') or '')))}"
         f"{when}"
-        f'<form method=post action="/eksport">{hidden}<button>Last ned alle data (ZIP)</button></form>'
-        '<p class=muted><a href="/login">Logg inn</a></p>',
+        f'<form method=post action="/eksport">{hidden}<button>{_t("export.button")}</button></form>'
+        f'<p class=muted><a href="/login">{_t("auth.log_in")}</a></p>',
     )
 
 
@@ -5570,9 +5654,9 @@ async def export_link_download(request):
     f = await request.form()
     tid, expired = _export_link_tenant(f)
     if tid is None:
-        return PlainTextResponse("Lenken er ugyldig eller har gått ut.", status_code=410 if expired else 404)
+        return PlainTextResponse(_t('export.link_dead'), status_code=410 if expired else 404)
     tenant = store.get_tenant(tid) or {}
-    return _zip_response(data_export.account_zip(tid), _export_name(tenant.get("name") or "konto"))
+    return _zip_response(data_export.account_zip(tid, lang=brands.current().lang), _export_name(tenant.get("name") or _t("export.account")))
 
 
 def _export_card(tenant_id: int) -> str:
@@ -5581,21 +5665,13 @@ def _export_card(tenant_id: int) -> str:
     notice = store.deletion_notice(tenant_id)
     warn = ""
     if notice:
-        what = "prøveperioden gikk ut" if notice["category"] == "trial_expired" else "abonnementet ble avsluttet"
+        what = _t("export.why.trial") if notice["category"] == "trial_expired" else _t("export.why.sub")
         warn = _note(
             "err",
-            f"Kontoen er ikke aktiv ({what} {_no_date(notice['ended_at'])}). Vi sletter den og alle "
-            f"dataene {_no_date(notice['delete_on'])}, hvis du ikke velger en plan. Last ned alt først.",
+            _t('export.card_warn', a=what, b=_no_date(notice['ended_at']), c=_no_date(notice['delete_on'])),
         )
     return (
-        f"{warn}<div class=card id=eksport><b>Last ned alle data</b>"
-        '<p class=fine style="margin:.4rem 0 .8rem">Alt vi har lagret om kontoen og alle nettstedene dine, '
-        "som en ZIP med regnearkfiler (CSV): tidsserier, sider, kilder, land, mål, e-handel, roboter, "
-        "dagstall med forseglingsbevis og de rå hendelsene som fortsatt er lagret (siste 90 dager, uten "
-        "besøkskoden). En README forklarer hver fil.</p>"
-        '<a class=btn href="/app/export/konto">Last ned alle data (ZIP)</a>'
-        '<p class=fine style="margin:.7rem 0 0">Vil du bare ha ett nettsted, åpner du det og trykker '
-        "«Last ned alle data» der.</p></div>"
+        warn + _t("export.card")
     )
 
 
@@ -5623,23 +5699,22 @@ def _note(kind: str, html: str) -> str:
     )
 
 
-_GOAL_CONV_TABS = (("source", "Kilde"), ("device", "Enhet"), ("landing", "Landingsside"))
-_GOAL_CONV_DIM_LABELS = {"source": "kilde", "device": "enhet", "landing": "landingsside"}
+_GOAL_CONV_DIMS = ("source", "device", "landing")
 
 
 def _conv_key_label(dim: str, key: str) -> str:
     if dim == "source":
-        return "Direkte" if key == "direkte" else key
+        return _t("conv.direct") if key == "direkte" else _shown(key)
     if dim == "device":
-        return _DEVICE_NO.get(key, key)
-    return key
+        return _device_name(key)
+    return _shown(key)
 
 
 def _goal_conv_html(site_id: int, public_id: str, days: int, *, period_key: str = "7",
                     dim: str = "source", interactive: bool = True,
                     base_path: str = "/app") -> str:
     """Mål per første-touch-dimensjon (kilde/enhet/landingsside). Empty when no goals."""
-    if dim not in _GOAL_CONV_DIM_LABELS:
+    if dim not in _GOAL_CONV_DIMS:
         dim = "source"
     goals = store.goal_conversion(site_id, days, dim=dim, limit=15)
     if not goals:
@@ -5656,19 +5731,18 @@ def _goal_conv_html(site_id: int, public_id: str, days: int, *, period_key: str 
         return sum(int((per[int(g["id"])].get(k) or {}).get("completions") or 0) for g in goals)
 
     keys = sorted(visitors, key=lambda k: (-_total(k), -visitors[k], k))[:10]
-    label = _GOAL_CONV_DIM_LABELS[dim]
+    label = _t(f"conv.dim.{dim}")
     hint = (
-        "Andel av besøkende i hver gruppe som fullførte målet. Attribusjon til "
-        "besøkerens første sidevisning i samme døgn (hashen roterer ved midnatt)."
+        _t('conv.hint')
     )
     if days > store.RAW_DAYS:
-        hint += f" Leses fra rådata — dekker siste {store.RAW_DAYS} dager."
+        hint += _t('conv.hint_raw', a=store.RAW_DAYS)
     tabs = ""
     if interactive:
         links = " ".join(
             f'<a href="{escape(base_path)}?site={escape(public_id)}&period={escape(period_key)}'
-            f'&conv={k}" class="{"on" if k == dim else ""}">{escape(lbl)}</a>'
-            for k, lbl in _GOAL_CONV_TABS
+            f'&conv={k}" class="{"on" if k == dim else ""}">{escape(_t("conv.tab." + k))}</a>'
+            for k in _GOAL_CONV_DIMS
         )
         tabs = f"<div class=tabs style='margin:.5rem 0'>{links}</div>"
     head = "".join(f"<th>{escape(g['name'])}</th>" for g in goals)
@@ -5696,12 +5770,12 @@ def _goal_conv_html(site_id: int, public_id: str, days: int, *, period_key: str 
             f"<td>{_fmt_n(visitors[k])}</td>{cells}</tr>"
         )
     table = (
-        f"<table><tr><th>{escape(label.capitalize())}</th><th>Besøkende</th>{head}</tr>{rows}</table>"
-        if keys else '<p class=muted style="font-size:.88rem">Ingen besøk i perioden.</p>'
+        f"<table><tr><th>{escape(label.capitalize())}</th><th>{_t('conv.th_visitors')}</th>{head}</tr>{rows}</table>"
+        if keys else f'<p class=muted style="font-size:.88rem">{_t("conv.none")}</p>'
     )
     return (
         tabs
-        + f"<div style='margin-top:.6rem'><b>Konvertering per {escape(label)}</b>"
+        + f"<div style='margin-top:.6rem'><b>{_t("conv.per", dim=escape(label))}</b>"
         + f"<p class=hint>{escape(hint)}</p>{table}</div>"
     )
 
@@ -5712,12 +5786,12 @@ def _notes_card(site_id: int, public_id: str, days: int, period_key: str, flash:
     notes = store.notes_in_range(site_id, (today - timedelta(days=days - 1)).isoformat(),
                                  today.isoformat())
     flash_html = {
-        "ok": _note("ok", "Merknaden er lagt til."),
-        "slettet": _note("ok", "Merknaden er slettet."),
-        "mangler": _note("err", "Fant ikke merknaden."),
-        "empty": _note("err", "Skriv en merknad."),
-        "date": _note("err", "Ugyldig dato (bruk ÅÅÅÅ-MM-DD)."),
-        "lang": _note("err", f"Merknaden kan være maks {store.MAX_NOTE_LEN} tegn."),
+        "ok": _note("ok", _t('notes.added')),
+        "slettet": _note("ok", _t('notes.deleted')),
+        "mangler": _note("err", _t('notes.missing')),
+        "empty": _note("err", _t('notes.empty')),
+        "date": _note("err", _t('notes.bad_date')),
+        "lang": _note("err", _t('notes.too_long', a=store.MAX_NOTE_LEN)),
     }.get(flash, "")
     if notes:
         table = (
@@ -5729,29 +5803,27 @@ def _notes_card(site_id: int, public_id: str, days: int, period_key: str, flash:
                 f'<input type=hidden name=site value="{escape(public_id)}">'
                 f'<input type=hidden name=period value="{escape(period_key)}">'
                 f'<input type=hidden name=note_id value="{n["id"]}">'
-                '<button title="Slett merknad" style="background:none;border:0;color:var(--err);cursor:pointer">✕</button>'
+                f'<button title="{_t('notes.delete')}" style="background:none;border:0;color:var(--err);cursor:pointer">✕</button>'
                 "</form></td></tr>"
                 for n in notes
             )
             + "</table>"
         )
     else:
-        table = '<p class=muted style="font-size:.88rem">Ingen merknader i perioden.</p>'
+        table = f'<p class=muted style="font-size:.88rem">{_t("notes.none")}</p>'
     form = (
         '<form method=post action="/app/notes" style="display:flex;gap:.4rem;flex-wrap:wrap;margin:.5rem 0 0;font-size:.9rem">'
         f'<input type=hidden name=site value="{escape(public_id)}">'
         f'<input type=hidden name=period value="{escape(period_key)}">'
         f'<input type=date name=day value="{today.isoformat()}" required '
         'style="padding:.4rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)">'
-        f'<input name=text placeholder="Hva skjedde? (f.eks. nyhetsbrev sendt)" required maxlength={store.MAX_NOTE_LEN} '
+        f'<input name=text placeholder="{_t('notes.ph')}" required maxlength={store.MAX_NOTE_LEN} '
         'style="flex:1;min-width:10rem;padding:.4rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--ink)">'
-        '<button class=btn style="padding:.4rem .8rem;font-size:.88rem">Legg til</button></form>'
+        f'<button class=btn style="padding:.4rem .8rem;font-size:.88rem">{_t('common.add')}</button></form>'
     )
     return (
         '<div class="card block" id=merknader>'
-        "<h3>Merknader på tidslinjen</h3>"
-        '<p class=hint>Egne notater for en dag — kampanje, lansering, driftsbrudd. '
-        "Vises i sammendraget og rapporten; bare du ser dem.</p>"
+        f"{_t('notes.head')}"
         f"{flash_html}{table}{form}</div>"
     )
 
@@ -5768,10 +5840,10 @@ def _report_search_html(site_id: int, days: int) -> str:
         g, gp = sk["google"], skp["google"]
         stat = (
             '<div class=bstat>'
-            f'<div><b>{_fmt_n(g["clicks"])}</b><small>klikk fra Google {_delta(g["clicks"], gp["clicks"])}</small></div>'
-            f'<div><b>{_fmt_n(g["impressions"])}</b><small>visninger i søk</small></div>'
-            f'<div><b>{_fmt_dec(g["position"], 1) if g["position"] is not None else "–"}</b><small>snittposisjon</small></div>'
-            f'<div><b>{_fmt_n(ai["visitors"])}</b><small>besøk fra KI-assistenter {_delta(ai["visitors"], aip["visitors"])}</small></div>'
+            f'<div><b>{_fmt_n(g["clicks"])}</b><small>{_tn('search.clicks_google', g["clicks"])} {_delta(g["clicks"], gp["clicks"])}</small></div>'
+            f'<div><b>{_fmt_n(g["impressions"])}</b><small>{_tn('search.impressions', g["impressions"])}</small></div>'
+            f'<div><b>{_fmt_dec(g["position"], 1) if g["position"] is not None else "–"}</b><small>{_t('search.position')}</small></div>'
+            f'<div><b>{_fmt_n(ai["visitors"])}</b><small>{_tn('search.ai_visits', ai["visitors"])} {_delta(ai["visitors"], aip["visitors"])}</small></div>'
             "</div>"
         )
         qrows = "".join(
@@ -5787,16 +5859,16 @@ def _report_search_html(site_id: int, days: int) -> str:
         )
         tables = (
             '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem">'
-            "<div><table><tr><th>Søkeord</th><th>Klikk</th><th>Visn.</th><th>Pos.</th></tr>"
-            f"{qrows or '<tr><td>ingen søkeord i perioden</td></tr>'}</table></div>"
-            "<div><table><tr><th>Side i søk</th><th>Klikk</th><th>Visn.</th></tr>"
-            f"{prows or '<tr><td>ingen sider i perioden</td></tr>'}</table></div></div>"
+            f"<div><table><tr><th>{_t('search.th_query')}</th><th>{_t('search.th_clicks')}</th><th>{_t('search.th_views')}</th><th>{_t('search.th_pos')}</th></tr>"
+            f"{qrows or '<tr><td>' + _t("search.no_terms") + '</td></tr>'}</table></div>"
+            f"<div><table><tr><th>{_t('search.th_page')}</th><th>{_t('search.th_clicks')}</th><th>{_t('search.th_views')}</th></tr>"
+            f"{prows or '<tr><td>' + _t("search.no_pages") + '</td></tr>'}</table></div></div>"
         )
         ai_src = store.ai_referral_sources(site_id, days)
         ai_line = ""
         if ai_src:
             ai_line = (
-                "<p style='font-size:.9rem'>KI-assistenter: "
+                f"<p style='font-size:.9rem'>{_t('search.ai_label')}"
                 + " · ".join(
                     f"{escape(_AI_NAMES.get(a['k'].removeprefix('www.'), a['k']))} "
                     f"<b>{_fmt_n(a['u'])}</b>"
@@ -5805,69 +5877,64 @@ def _report_search_html(site_id: int, days: int) -> str:
                 + ".</p>"
             )
         note = (
-            '<p class=hint>Google-søk fra Search Console (1–2 døgns forsinkelse, '
-            "perioden slutter i forgårs). KI-besøk måles live av Sporløs.</p>"
+            _t('search.note')
         )
-        return "<h3>Søk og KI</h3>" + stat + tables + ai_line + note
+        return f"<h3>{_t('search.h3')}</h3>" + stat + tables + ai_line + note
     return (
-        "<h3>Søk og KI</h3>"
-        f"<p style='font-size:.9rem'>Besøk fra KI-assistenter: <b>{_fmt_n(ai['visitors'])}</b> "
+        f"<h3>{_t('search.h3')}</h3>"
+        f"<p style='font-size:.9rem'>{_t('search.ai_visits_cap')}<b>{_fmt_n(ai['visitors'])}</b> "
         f"{_delta(ai['visitors'], aip['visitors'])}</p>"
     )
 
 
-_KONTO_FLASH = {
-    "ikke-eier": ("err", "Bare den som opprettet kontoen kan slette den."),
-    "feil": ("err", "Skriv firmanavnet eller e-posten din nøyaktig slik den står, for å bekrefte."),
-    "passord": ("err", "Feil passord. Kontoen er ikke slettet."),
-    "for-mange": ("err", "For mange feil passord. Vent en time, eller bruk «Glemt passord»."),
-    "logginn": ("err", "Logg inn på nytt først (under), så kan du slette kontoen."),
-    "annen": ("err", "Det var ikke den Google- eller Microsoft-kontoen du er logget inn med."),
-    "klar": ("ok", "Takk. Du kan slette kontoen de neste 10 minuttene."),
+def _search_other(engine: str, row: dict) -> str:
+    """The line for a search engine that is not Google. English counts each word by itself."""
+    clicks, views = row["clicks"], row["impressions"]
+    if i18n.english():
+        return (f"{engine}: <b>{_fmt_n(clicks)}</b> {_tn('sum.clicks', clicks)} · "
+                f"{_fmt_n(views)} {_tn('sum.views', views)}.")
+    return _t("search.other", engine=engine, clicks=_fmt_n(clicks), views=_fmt_n(views))
+
+
+# Guides under «Show the tracking code». They exist in Norwegian only, so Trackless has no line.
+_SHOW_CODE_GUIDES = (
+    '<p class=muted style="font-size:.82rem;margin:.5rem 0 0">Veiledninger:\n'
+    '<a href="https://wordpress.org/plugins/sporlos-analytics/">WordPress</a> ·\n'
+    '<a href="/shopify">Shopify</a></p>'
+)
+
+_KONTO_FLASH = {  # ?konto=<code> -> kind of note; the text is account.flash.<code>
+    "ikke-eier": "err", "feil": "err", "passord": "err", "for-mange": "err", "logginn": "err", "annen": "err", "klar": "ok",
 }
 
 
 def _account_delete_card(request, user: dict, tenant: dict, me: dict) -> str:
     """«Slett kontoen» at the bottom of the account section."""
     code = request.query_params.get("konto") or ""
-    flash = _note(*_KONTO_FLASH[code]) if code in _KONTO_FLASH else ""
+    flash = _note(_KONTO_FLASH[code], _t(f"account.flash.{code}")) if code in _KONTO_FLASH else ""
     company = escape(str(tenant.get("name") or ""))
     intro = (
-        f"<p class=fine>Sletter kontoen <b>{company}</b> for godt: alle nettsteder med all statistikk, "
-        "API-nøklene og alle brukerne. Det kan ikke angres. Vil du ta vare på tallene, trykk "
-        '<a href="#eksport">«Last ned alle data»</a> først.</p>'
-        "<p class=fine>Sikkerhetskopiene slettes ikke én og én. Dataene forsvinner fra dem når "
-        "kopiene roterer ut, senest etter 35 dager.</p>"
+        _t('account.delete.intro', a=company)
     )
     owner = store.account_owner_id(user["tid"])
     running = _deletion_blocker(tenant)
     if user["uid"] != owner:
         owner_row = store.get_user(owner) if owner else None
-        who = escape(owner_row["email"]) if owner_row else "den som opprettet kontoen"
-        body = f"<p class=fine>Bare {who}, som opprettet kontoen, kan slette den.</p>"
+        who = escape(owner_row["email"]) if owner_row else _t('account.delete.creator')
+        body = _t('account.delete.only_owner', a=who)
     elif running == "stripe":
         body = _note(
             "info",
-            "Du har et aktivt abonnement. Si det opp under "
-            '<a href="/billing/portal" style="color:inherit">Administrer abonnement</a> først. '
-            "Kontoen kan slettes når den betalte perioden er ute. Haster det, skriv til post@sporlos.no.",
+            _t('account.delete.stripe'),
         )
     elif running == "vipps":
         body = (
-            '<div style="background:var(--info-bg);color:var(--info);padding:.5rem .8rem;'
-            'border-radius:7px;font-size:.9rem">Du betaler med Vipps. Avslutt avtalen først, i '
-            "Vipps-appen eller her: "
-            '<form method=post action="/billing/vipps/avslutt" style="display:inline">'
-            '<button style="background:none;border:0;padding:0;color:inherit;cursor:pointer;'
-            'font:inherit;text-decoration:underline">Avslutt abonnement</button></form>. '
-            "Kontoen kan slettes når den betalte perioden er ute. Haster det, skriv til "
-            "post@sporlos.no.</div>"
+            _t('account.delete.vipps')
         )
     elif running == "invoice":
         body = _note(
             "info",
-            "Du betaler med årlig faktura. Skriv til post@sporlos.no, så avslutter vi avtalen "
-            "og sletter kontoen for deg.",
+            _t('account.delete.invoice'),
         )
     else:
         login_row = store.get_user_by_email(me.get("email") or "") or {}
@@ -5877,55 +5944,51 @@ def _account_delete_card(request, user: dict, tenant: dict, me: dict) -> str:
             linked = set(store.identities_for_user(user["uid"]))
             links = "".join(
                 f'<a class=sso-link href="/auth/sso/start/{p}?reauth=1">{_SSO_ICONS[p]} '
-                f"Logg inn på nytt med {innlogg.LABELS[p]}</a>"
+                f"{_t('account.delete.login_again')}{innlogg.LABELS[p]}</a>"
                 for p in ("google", "microsoft")
                 if innlogg.enabled(p) and innlogg.PROVIDERS[p] in linked
             )
             body = (
-                "<p class=fine>Du logger inn med Google eller Microsoft, så vi har ikke noe passord "
-                "å spørre om. Logg inn på nytt for å bekrefte at det er deg. Da kan du slette kontoen "
-                "de neste 10 minuttene.</p>"
+                _t('account.delete.sso_only')
                 + (f'<div style="display:flex;gap:.8rem;flex-wrap:wrap">{links}</div>' if links else
-                   '<p class=fine>Logg ut og inn igjen, eller sett et passord under '
-                   '<a href="/forgot">Glemt passord</a>.</p>')
+                   _t('account.delete.relogin'))
             )
         else:
             pw_field = (
                 "" if sso_only else
-                "<label for=del-pw>Passord</label>"
+                f"<label for=del-pw>{_t('auth.password')}</label>"
                 "<input id=del-pw name=password type=password required autocomplete=current-password>"
             )
             body = (
                 '<form method=post action="/app/account/delete">'
-                f"<label for=del-confirm>Skriv <b>{company}</b> eller e-posten din for å bekrefte</label>"
+                f"<label for=del-confirm>{_t('account.delete.confirm', company=company)}</label>"
                 "<input id=del-confirm name=confirm required autocomplete=off autocapitalize=off spellcheck=false>"
                 f"{pw_field}"
-                '<button class="btn btn-danger">Slett kontoen for godt</button></form>'
+                f'<button class="btn btn-danger">{_t("account.delete.button")}</button></form>'
             )
     if user["uid"] == owner and not running and _running_subscription(tenant) == "stripe":
         body = _note(
             "info",
-            f"Abonnementet er sagt opp og gjelder til {_no_date(tenant.get('plan_ends_at'))}. "
-            "Sletter du kontoen nå, mister du resten av perioden. Det blir ikke trukket mer.",
+            _t('account.delete.cancelled', a=_no_date(tenant.get('plan_ends_at'))),
         ) + body
     opened = " open" if code in _KONTO_FLASH or code == "abonnement" else ""
     return (
         f"{flash}<div class='card danger' id=slett-konto><details{opened}>"
-        f"<summary>Slett kontoen</summary>{intro}{body}</details></div>"
+        f"<summary>{_t('account.delete.h')}</summary>{intro}{body}</details></div>"
     )
 
 
-_BRUKERE_FLASH = {
-    "invitert": ("ok", "Invitasjonen er sendt. Den gjelder i 7 dager."),
-    "finnes": ("err", "Den adressen har allerede en Sporløs-konto. En adresse kan bare høre til én konto."),
-    "ugyldig": ("err", "Skriv en gyldig e-postadresse."),
-    "for-mange": ("err", "For mange invitasjoner akkurat nå. Prøv igjen om en time."),
-    "sendefeil": ("err", "Vi fikk ikke sendt e-posten. Prøv igjen om litt."),
-    "ubekreftet": ("err", "Bekreft e-posten din først, så kan du invitere andre."),
-    "fjernet": ("ok", "Brukeren er fjernet og logget ut."),
-    "trukket": ("ok", "Invitasjonen er trukket tilbake."),
-    "deg": ("err", "Du kan ikke fjerne deg selv. Be en annen bruker om det, eller slett hele kontoen under."),
-    "eier": ("err", "Den som opprettet kontoen kan ikke fjernes."),
+_BRUKERE_FLASH = {  # ?brukere=<code> -> kind of note; the text is users.flash.<code>
+    "invitert": "ok",
+    "finnes": "err",
+    "ugyldig": "err",
+    "for-mange": "err",
+    "sendefeil": "err",
+    "ubekreftet": "err",
+    "fjernet": "ok",
+    "trukket": "ok",
+    "deg": "err",
+    "eier": "err",
 }
 
 _USERS_CSS = """
@@ -5941,46 +6004,42 @@ color:var(--err);text-decoration:underline}
 def _users_card(request, user: dict, me: dict) -> str:
     """«Brukere»: who can log in to this account, open invites, and the invite form."""
     code = request.query_params.get("brukere") or ""
-    flash = _note(*_BRUKERE_FLASH[code]) if code in _BRUKERE_FLASH else ""
+    flash = _note(_BRUKERE_FLASH[code], _t(f"users.flash.{code}")) if code in _BRUKERE_FLASH else ""
     rows = ""
     owner = store.account_owner_id(user["tid"])
     for u in store.list_users(user["tid"]):
         email = escape(u["email"])
         if u["id"] == user["uid"] or u["id"] == owner:
             label = " · ".join(x for x in (
-                "deg" if u["id"] == user["uid"] else "", "eier" if u["id"] == owner else "") if x)
+                _t("users.you") if u["id"] == user["uid"] else "", _t("users.owner") if u["id"] == owner else "") if x)
             rows += f'<tr><td title="{email}">{email}</td><td class=me>{label}</td></tr>'
             continue
         rows += (
             f'<tr><td title="{email}">{email}</td><td>'
             '<form method=post action="/app/users/remove" '
-            "onsubmit=\"return confirm('Fjerne brukeren fra kontoen? Den logges ut med en gang.')\">"
+            f"onsubmit=\"return confirm('{_t('users.confirm_remove')}')\">"
             f'<input type=hidden name=user_id value="{int(u["id"])}">'
-            "<button class=linkbtn>Fjern</button></form></td></tr>"
+            f"<button class=linkbtn>{_t('users.remove')}</button></form></td></tr>"
         )
     for inv in store.list_invites(user["tid"]):
         email = escape(inv["email"])
         rows += (
             f'<tr><td title="{email}">{email}'
-            f"<small>Invitert · gjelder til {_short_date(inv['expires_at'])}</small></td><td>"
+            f"<small>{_t('users.invited', date=_short_date(inv['expires_at']))}</small></td><td>"
             '<form method=post action="/app/users/invite/revoke">'
             f'<input type=hidden name=invite_id value="{int(inv["id"])}">'
-            "<button class=linkbtn>Trekk tilbake</button></form></td></tr>"
+            f"<button class=linkbtn>{_t('users.revoke')}</button></form></td></tr>"
         )
     if me.get("email_verified"):
         form = (
             '<form class=add method=post action="/app/users/invite" style="margin-top:.8rem">'
-            '<input name=email type=email placeholder="kollega@firma.no" required autocomplete=off>'
-            "<button class=btn>Inviter</button></form>"
+            f'<input name=email type=email placeholder="{_t("users.email_ph")}" required autocomplete=off>'
+            f"<button class=btn>{_t('users.invite')}</button></form>"
         )
     else:
-        form = '<p class=fine style="margin:.8rem 0 0">Bekreft e-posten din først, så kan du invitere kolleger.</p>'
+        form = _t('users.verify_first')
     return (
-        f"{flash}<div class=card id=brukere><b>Brukere</b>"
-        f"<table class=users style='margin-top:.4rem'>{rows}</table>{form}"
-        '<p class=fine style="margin:.6rem 0 0">Alle brukere ser og styrer de samme nettstedene, og kan '
-        "invitere og fjerne andre. Bare den som opprettet kontoen kan slette den. Invitasjonen sendes "
-        "på e-post og gjelder i 7 dager.</p></div>"
+        flash + _t("users.card", rows=rows, form=form)
     )
 
 
@@ -5989,21 +6048,10 @@ def _site_delete_card(request, site: dict, public_id: str) -> str:
     pid = escape(public_id)
     domain = escape(site["domain"])
     failed = request.query_params.get("slett") == "feil"
-    err = _note("err", f"Skriv <b>{domain}</b> nøyaktig for å bekrefte.") if failed else ""
-    csv = f'<a href="/app/export/alt?site={pid}">Last ned alle data (ZIP)</a>'
+    err = _note("err", _t("site.delete.err", domain=domain)) if failed else ""
+    csv = f'<a href="/app/export/alt?site={pid}">{_t("export.button")}</a>'
     return (
-        f"<div class='card block danger' id=slett><details{' open' if failed else ''}>"
-        f"<summary>Slett nettstedet</summary>{err}"
-        f"<p class=hint>Sletter <b>{domain}</b> og alt vi har lagret om det: hendelser, dagstall, "
-        "mål, funnels og søkedata. Det kan ikke angres, og sporingskoden slutter å telle.</p>"
-        f"<p class=hint>Vil du ta vare på tallene, last ned alt først: {csv}.</p>"
-        "<p class=hint>Forseglingen i den offentlige loggen inneholder bare fingeravtrykk av "
-        "dagstall og sier ingenting om nettstedet. Den trenger ikke slettes.</p>"
-        '<form method=post action="/app/sites/delete">'
-        f'<input type=hidden name=site value="{pid}">'
-        f"<label for=del-domain>Skriv <b>{domain}</b> for å bekrefte</label>"
-        "<input id=del-domain name=confirm required autocomplete=off autocapitalize=off spellcheck=false>"
-        '<button class="btn btn-danger">Slett nettstedet</button></form></details></div>'
+        _t('site.delete.body', a=' open' if failed else '', b=err, c=domain, d=csv, e=pid, f=domain)
     )
 
 
@@ -6013,6 +6061,7 @@ def dashboard(request):
     if not user:
         return RedirectResponse("/login", status_code=302)
 
+    brand = brands.current()
     public_id = request.query_params.get("site")
     site = store.resolve_site(public_id) if public_id else None
     if site and site["tenant_id"] != user["tid"]:
@@ -6021,11 +6070,10 @@ def dashboard(request):
     me = store.get_user(user["uid"])
     verify_banner = ""
     if me and not me["email_verified"] and me.get("email"):
-        sent = "Ny lenke sendt. " if request.query_params.get("vsent") else ""
+        sent = _t("app.verify_sent") if request.query_params.get("vsent") else ""
         verify_banner = (
             '<p style="background:var(--warn-bg);color:var(--warn);padding:.5rem .8rem;border-radius:7px;'
-            f'font-size:.9rem">{sent}Bekreft e-posten din ({escape(me["email"])}) — sjekk innboksen, '
-            'eller <a href="/resend-verify" style="color:inherit;text-decoration:underline">send på nytt</a>.</p>'
+            f'font-size:.9rem">{sent}{_t("app.verify_banner", email=escape(me["email"]))}</p>'
         )
 
     if not site:
@@ -6036,6 +6084,7 @@ def dashboard(request):
         if ov_period not in _PERIODS:
             ov_period = "7"
         ov_label, ov_days = _PERIODS[ov_period]
+        ov_label = _t(ov_label)
         sites = store.overview_stats(user["tid"], ov_days)
         tenant = store.get_tenant(user["tid"]) or {}
         if request.query_params.get("fra") == "stripe":
@@ -6043,11 +6092,11 @@ def dashboard(request):
         def _dot(s):
             # Tilkoblet hvis vi noen gang har sett et event; ellers venter på første besøk.
             if s.get("last_ts"):
-                return ('<span title="tilkoblet — data mottatt" style="color:var(--ok)">●</span> ')
-            return ('<span title="venter på første besøk" style="color:var(--muted)">○</span> ')
+                return (f'<span title="{_t("app.dot_on")}" style="color:var(--ok)">●</span> ')
+            return (f'<span title="{_t("app.dot_wait")}" style="color:var(--muted)">○</span> ')
 
         ov_tabs = " ".join(
-            f'<a href="/app?period={k}" class="{"on" if k == ov_period else ""}">{escape(v[0])}</a>'
+            f'<a href="/app?period={k}" class="{"on" if k == ov_period else ""}">{escape(_t(v[0]))}</a>'
             for k, v in _PERIODS.items()
         )
         single_day = ov_days == 1  # sparkline meningsløs for ett døgn
@@ -6067,14 +6116,12 @@ def dashboard(request):
         trial = ""
         if expired:
             trial = (
-                '<p style="background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;'
-                'font-size:.9rem"><b>Prøveperioden er utløpt.</b> Tallene dine samles fortsatt. '
-                "Velg en plan under for å beholde kontoen.</p>"
+                _t('app.trial_over')
             )
         elif plan == "trial" and tenant.get("trial_ends_at"):
             trial = (
                 '<p style="background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;'
-                f'font-size:.9rem">Prøveperioden varer til {_no_date(tenant["trial_ends_at"])}, gratis og uten kort.</p>'
+                f'font-size:.9rem">{_t('app.trial_until')}{_no_date(tenant["trial_ends_at"])}{_t('app.trial_free')}</p>'
             )
 
         # Forbruk mot plan (skjules for ubegrensede planer)
@@ -6086,29 +6133,26 @@ def dashboard(request):
             warn = ""
             if over:
                 warn = (
-                    '<p style="color:var(--err);margin:.4rem 0 0">Over planens visninger denne '
-                    "måneden — alt måles fortsatt, men vurder å oppgradere.</p>"
+                    _t('app.over_limit')
                 )
             usage_html = (
                 '<div class=card style="font-size:.85rem;color:var(--muted)">'
-                f'Visninger denne måneden: <b style="color:var(--ink)">{_fmt_n(usage["pageviews"])}</b> '
-                f"av {_fmt_n(pv_lim)}"
+                f'{_t('app.views_month')} <b style="color:var(--ink)">{_fmt_n(usage["pageviews"])}</b> '
+                f"{_t('app.of')} {_fmt_n(pv_lim)}"
                 f'<div style="background:var(--line);border-radius:99px;height:6px;margin:.35rem 0">'
                 f'<div style="width:{pct}%;background:{color};height:6px;border-radius:99px"></div></div>'
-                f'Nettsteder: {usage["sites"]} av {site_lim}{warn}</div>'
+                f'{_t("app.sites_used", used=usage["sites"], limit=site_lim)}{warn}</div>'
             )
 
         limit_msg = ""
         if request.query_params.get("limit") == "sites":
             limit_msg = (
                 '<p style="background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;'
-                f'font-size:.9rem">Planen din har plass til {site_lim} nettsted'
-                f'{"er" if (site_lim or 0) != 1 else ""} — oppgrader for å legge til flere.</p>'
+                f'font-size:.9rem">{_t("app.site_limit_one" if (site_lim or 0) == 1 else "app.site_limit", n=site_lim)}</p>'
             )
         _err = request.query_params.get("err")
         if _err in ("domain", "dup"):
-            msg = ("Skriv inn et domene (f.eks. dittdomene.no)." if _err == "domain"
-                   else "Du har allerede lagt til dette nettstedet.")
+            msg = _t("app.err_domain") if _err == "domain" else _t("app.err_dup")
             limit_msg += (
                 '<p style="background:var(--err-bg);color:var(--err);padding:.5rem .8rem;'
                 f'border-radius:7px;font-size:.9rem">{msg}</p>'
@@ -6119,20 +6163,14 @@ def dashboard(request):
             # on /betal, so the account page never shows a grid of plan × method buttons.
             cards = "".join(
                 f'<a class="pp{" hl" if k == "vekst" else ""}" href="/betal?plan={k}">'
-                f"<b>{pricing.PLAN_NAMES[k]}</b><span>{pricing.kr(pricing.PLAN_ORE[k])} kr/mnd</span>"
-                f"<small>{pricing.kr(pricing.incl(pricing.PLAN_ORE[k]))} kr inkl. mva · {what}</small></a>"
-                for k, what in (("liten", "10 000 visninger, 1 nettsted"),
-                                ("vekst", "100 000 visninger, 10 nettsteder"),
-                                ("pro", "1 mill. visninger, 15 nettsteder"))
+                f"<b>{_plan_name(k)}</b><span>{_t('app.price_month', price=_money(pricing.PLAN_ORE[k]))}</span>"
+                f"<small>{_t('app.price_incl', total=_money(pricing.incl(pricing.PLAN_ORE[k])), what=_t(what))}</small></a>"
+                for k, what in (("liten", "plan.what.liten"), ("vekst", "plan.what.vekst"), ("pro", "plan.what.pro"))
             )
             upgrade = (
-                '<div class=card><b>Velg plan</b>'
-                '<p class=fine style="margin:.2rem 0 .7rem">Priser eks. mva. Du velger kort, Vipps '
-                "eller årlig faktura (2 måneder gratis) på neste side.</p>"
+                f"{_t('app.choose_plan')}"
                 f"<div class=planpick>{cards}</div>"
-                '<p class=fine style="margin:.7rem 0 0">Alle planer har alle funksjoner, også forseglede, '
-                f"verifiserbare tall. Byrå, fra {pricing.BYRA_FROM_SITES} nettsteder, har pris etter avtale: "
-                '<a href="mailto:post@sporlos.no?subject=Byr%C3%A5-avtale">ta kontakt</a>.</p></div>'
+                f"{_t('app.all_plans', n=pricing.BYRA_FROM_SITES)}"
             )
         # API-tilgang: read-only nøkler for AI-verktøy/integrasjoner
         keys = store.list_api_keys(user["tid"])
@@ -6140,69 +6178,54 @@ def dashboard(request):
         new_key_html = ""
         if new_key:
             new_key_html = (
-                '<p style="background:var(--ok-bg);color:var(--ok-ink);padding:.6rem .8rem;border-radius:7px;'
-                'font-size:.85rem;word-break:break-all"><b>Ny nøkkel — kopier den nå, den vises '
-                f"ikke igjen:</b><br><code>{escape(new_key)}</code></p>"
+                _t('app.new_key', a=escape(new_key))
             )
         key_rows = "".join(
             f'<tr><td>{escape(k["label"])} <small style="color:var(--muted)">{escape(k["prefix"])}…</small></td>'
-            f'<td>{escape(str(k["created_at"])[:10])}</td>'
-            f'<td>{escape(str(k["last_used_at"])[:10]) if k["last_used_at"] else "aldri"}</td>'
+            f'<td>{escape(_iso_date(k["created_at"]))}</td>'
+            f'<td>{escape(_iso_date(k["last_used_at"])) if k["last_used_at"] else _t("app.never")}</td>'
             f'<td><form method=post action="/app/api-keys/revoke" style="display:inline">'
             f'<input type=hidden name=key_id value="{k["id"]}">'
-            '<button title="Trekk tilbake" style="background:none;border:0;color:var(--err);cursor:pointer">✕</button>'
+            f'<button title="{_t("users.revoke")}" style="background:none;border:0;color:var(--err);cursor:pointer">✕</button>'
             "</form></td></tr>"
             for k in keys
         )
         keys_table = (
-            f"<table><tr><th>Nøkkel</th><th>Laget</th><th>Sist brukt</th><th></th></tr>{key_rows}</table>"
+            f"<table><tr><th>{_t('app.th_key')}</th><th>{_t('app.th_created')}</th><th>{_t('app.th_used')}</th><th></th></tr>{key_rows}</table>"
             if key_rows
             else ""
         )
         api_html = (
             "<div class=card>"
-            '<p class=fine style="margin:.2rem 0 .6rem">Nøkler som bare kan lese, for KI-verktøy og '
-            'integrasjoner. API-et gir bare summer, aldri enkeltregistreringer. <a href="/utviklere">Dokumentasjon</a>.</p>'
+            f"{_t('app.api_intro')}"
             f"{new_key_html}{keys_table}"
             '<form class=add method=post action="/app/api-keys" style="margin-top:.6rem">'
-            '<input name=label placeholder="Navn (f.eks. Claude)" maxlength=60>'
-            "<button class=btn>Lag API-nøkkel</button></form></div>"
+            f'<input name=label placeholder="{_t("app.key_name_ph")}" maxlength=60>'
+            f"<button class=btn>{_t('app.key_create')}</button></form></div>"
         )
 
         # Bytt passord (+ flash-melding fra ?pw=)
         pw_flash = {
-            "ok": '<p style="background:var(--ok-bg);color:var(--ok-ink);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Passordet er byttet.</p>',
-            "feil": '<p style="background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Feil nåværende passord.</p>',
-            "kort": '<p style="background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Nytt passord må ha minst 8 tegn.</p>',
+            "ok": _t('app.pw.ok'),
+            "feil": _t('app.pw.wrong'),
+            "kort": _t('app.pw.short'),
         }.get(request.query_params.get("pw") or "", "")
         password_html = (
-            '<div class=card><details><summary style="cursor:pointer;font-weight:600">Bytt passord</summary>'
-            '<form method=post action="/app/password" style="display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.7rem">'
-            '<input name=old type=password placeholder="Nåværende passord" required '
-            'style="flex:1;min-width:10rem;padding:.5rem;border:1px solid var(--line);border-radius:8px">'
-            '<input name=new type=password placeholder="Nytt passord (min. 8)" required minlength=8 '
-            'style="flex:1;min-width:10rem;padding:.5rem;border:1px solid var(--line);border-radius:8px">'
-            "<button class=btn>Bytt</button></form>"
-            '<p class=fine style="margin:.5rem 0 0">Har du bare logget inn med Google eller Microsoft? '
-            'Bruk <a href="/forgot">Glemt passord</a> for å sette et passord.</p>'
-            "</details></div>"
+            _t("app.password_card")
         )
 
         # Databehandleravtale: which version this account accepted, and when.
         ds = store.dpa_status(user["tid"])
         if ds.get("dpa_version") == dpa.VERSION:
             when = str(ds.get("dpa_accepted_at") or "")[:10]
-            dpa_state = f"Godtatt {_no_date(when)} (versjon {escape(dpa.VERSION)})."
+            dpa_state = _t("app.dpa_accepted", date=_no_date(when), version=escape(dpa.VERSION))
         else:
             dpa_state = (
                 '<form method=post action="/app/dpa/accept" style="display:inline;margin-right:.6rem">'
-                f'<button class=btn style="padding:.35rem .8rem;font-size:.85rem">Godta versjon {escape(dpa.VERSION)}</button></form>'
+                f'<button class=btn style="padding:.35rem .8rem;font-size:.85rem">{_t("app.dpa_accept", version=escape(dpa.VERSION))}</button></form>'
             )
         dpa_html = (
-            '<div class=card><b>Databehandleravtale</b>'
-            f'<p class=fine style="margin:.5rem 0 0">{dpa_state} '
-            '<a href="/databehandleravtale">Les eller skriv ut</a> · signert eksemplar på '
-            '<a href="mailto:post@sporlos.no">post@sporlos.no</a>.</p></div>'
+            _t("app.dpa_card", state=dpa_state)
         )
 
         # Innlogging med Google/Microsoft: what's linked, and «Koble til» for the rest.
@@ -6215,15 +6238,15 @@ def dashboard(request):
                     continue
                 name = innlogg.LABELS[prov]
                 if innlogg.PROVIDERS[prov] in linked:
-                    items.append(f'<span class=fine>{_SSO_ICONS[prov]} {name}: koblet</span>')
+                    items.append(f'<span class=fine>{_SSO_ICONS[prov]} {name}: {_t("app.sso_linked")}</span>')
                 else:
-                    items.append(f'<a class=sso-link href="/auth/sso/start/{prov}">{_SSO_ICONS[prov]} Koble til {name}</a>')
+                    items.append(f'<a class=sso-link href="/auth/sso/start/{prov}">{_SSO_ICONS[prov]} {_t("app.sso_connect", name=name)}</a>')
             sso_flash = {
-                "koblet": '<p style="background:var(--ok-bg);color:var(--ok-ink);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Koblet. Neste gang kan du logge inn med ett klikk.</p>',
-                "opptatt": '<p style="background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Den kontoen er allerede koblet til en annen Sporløs-bruker.</p>',
+                "koblet": _t('app.sso.done'),
+                "opptatt": _t('app.sso.taken'),
             }.get(request.query_params.get("sso") or "", "")
             sso_html = (
-                f'{sso_flash}<div class=card id=konto><b>Innlogging</b>'
+                f'{sso_flash}<div class=card id=konto><b>{_t("app.login_h")}</b>'
                 '<div style="display:flex;gap:1.2rem;flex-wrap:wrap;margin-top:.6rem;align-items:center">'
                 + "".join(items) + "</div></div>"
             )
@@ -6233,30 +6256,25 @@ def dashboard(request):
         delete_html = _account_delete_card(request, user, tenant, me or {})
         deleted_site = request.session.pop("deleted_site", None)
         deleted_flash = (
-            _note("ok", f"<b>{escape(deleted_site)}</b> er slettet, med all statistikk.")
+            _note("ok", _t("app.site_deleted", domain=escape(deleted_site)))
             if deleted_site else ""
         )
 
         planinfo = ""
         if tenant.get("plan") in ("liten", "vekst", "pro"):
-            label = {"liten": "Liten", "vekst": "Vekst", "pro": "Pro"}[tenant["plan"]]
+            label = _plan_name(tenant["plan"])
             if stripe and tenant.get("stripe_customer_id") and tenant.get("plan_ends_at"):
                 portal = (
-                    f" · sagt opp, gjelder til {_no_date(tenant['plan_ends_at'])} · "
-                    '<a href="/billing/portal" style="color:var(--info)">Fortsett abonnementet</a>'
+                    _t("app.plan.ending", date=_no_date(tenant['plan_ends_at']))
                 )
             elif stripe and tenant.get("stripe_customer_id"):
-                portal = ' · <a href="/billing/portal" style="color:var(--info)">Administrer abonnement</a>'
+                portal = _t("app.plan.manage")
             elif tenant.get("invoice_details"):
-                through = escape(str(tenant.get("invoice_paid_through") or "")[:10])
-                portal = f" · årlig faktura, betalt til {through} · endringer: post@sporlos.no"
+                through = escape(_iso_date(tenant.get("invoice_paid_through")))
+                portal = _t("app.plan.invoice", date=through)
             elif tenant.get("vipps_agreement_id") and not tenant.get("vipps_pending_plan"):
                 portal = (
-                    " · betales med Vipps · "
-                    '<form method=post action="/billing/vipps/avslutt" style="display:inline" '
-                    "onsubmit=\"return confirm('Stoppe Vipps-avtalen? Planen gjelder ut betalt periode.')\">"
-                    '<button style="background:none;border:0;padding:0;color:#b91c1c;cursor:pointer;'
-                    'font-size:inherit;text-decoration:underline">Avslutt abonnement</button></form>'
+                    _t("app.plan.vipps")
                 )
             else:
                 portal = ""
@@ -6270,64 +6288,52 @@ def dashboard(request):
                 and tenant.get("plan") in ("liten", "vekst", "pro")):
             stripe_flash = _note(
                 "ok",
-                f"<b>Abonnementet er sagt opp.</b> Du beholder {pricing.PLAN_NAMES[tenant['plan']]} til "
-                f"{_no_date(tenant['plan_ends_at'])}, og det blir ikke trukket mer. Ombestemmer du "
-                "deg, trykker du «Fortsett abonnementet».",
+                _t("app.stripe_cancelled", plan=_plan_name(tenant['plan']), date=_no_date(tenant['plan_ends_at'])),
             )
         faktura_flash = (
-            '<p style="background:var(--ok-bg);color:var(--ok-ink);padding:.5rem .8rem;border-radius:7px;'
-            'font-size:.9rem">Takk! Planen er aktiv, og fakturaen kommer innen to virkedager.</p>'
+            _t('app.invoice_ok')
             if request.query_params.get("faktura") == "ok" else ""
         )
         vipps_flash = {
-            "ok": '<p style="background:var(--ok-bg);color:var(--ok-ink);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Vipps-avtalen er aktiv — velkommen! 🎉</p>',
-            "venter": '<p style="background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Venter på bekreftelse fra Vipps — oppdater siden om et øyeblikk.</p>',
-            "avbrutt": '<p style="background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Vipps-betalingen ble avbrutt — ingenting er trukket.</p>',
-            "feil": '<p style="background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Noe gikk galt mot Vipps — prøv igjen, eller bruk kort.</p>',
-            "stoppet": '<p style="background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Vipps-avtalen er stoppet. Planen gjelder ut betalt periode.</p>',
+            "ok": _t('app.vipps.ok'),
+            "venter": _t('app.vipps.waiting'),
+            "avbrutt": _t('app.vipps.aborted'),
+            "feil": _t('app.vipps.failed'),
+            "stoppet": _t('app.vipps.stopped'),
         }.get(request.query_params.get("vipps") or "", "")
         add_form = (
             '<form class=add method=post action="/app/sites">'
-            '<input name=domain placeholder="dittdomene.no" required>'
-            "<button class=btn>Legg til nettsted</button></form>"
+            f'<input name=domain placeholder="{_t("app.domain_ph")}" required>'
+            f"<button class=btn>{_t('app.add_site')}</button></form>"
         )
         if rows:
             sites_block = (
-                "<div class=card><table class=ov><tr><th>Nettsted</th><th>Trend</th><th>Unike</th>"
-                f"<th>Visn.</th></tr>{rows}</table></div>{add_form}"
+                f"<div class=card><table class=ov><tr><th>{_t('app.th_site')}</th><th>{_t('app.th_trend')}</th>"
+                f"<th>{_t('app.th_unique')}</th><th>{_t('app.th_views')}</th></tr>{rows}</table></div>{add_form}"
             )
         else:
             sites_block = (
-                '<div class="card onboard"><b>Kom i gang på tre minutter</b>'
-                "<ol><li><b>Legg til nettstedet ditt</b> her under.</li>"
-                "<li><b>Lim inn én linje kode</b> på siden. Vi viser deg hvordan for WordPress, "
-                'Shopify, Wix og resten (<a href="/integrasjoner">guider</a>).</li>'
-                "<li><b>Se tallene komme inn</b>, ofte i løpet av sekunder.</li></ol>"
-                f"{add_form}</div>"
+                _t("app.onboard", form=add_form)
             )
         sites_head = (
-            '<h2 class=sec>Nettsteder <span style="float:right;text-transform:none;letter-spacing:0;'
+            f'<h2 class=sec>{_t("app.sites_h")} <span style="float:right;text-transform:none;letter-spacing:0;'
             f'font-weight:400">{escape(ov_label)}</span></h2>'
-            f'<div class=ovtabs>{ov_tabs}<a href="/app/seo" style="margin-left:auto">Søk og KI →</a></div>'
+            f'<div class=ovtabs>{ov_tabs}<a href="/app/seo" style="margin-left:auto">{_t('search.link')}</a></div>'
             if rows else ""
         )
         ny = request.query_params.get("ny")
         me_email = escape((me or {}).get("email") or "")
         welcome = ""
         if ny == "sso":
-            welcome = _note(
-                "ok",
-                f"<b>Velkommen til Sporløs!</b> Det fantes ingen konto for {me_email}, så vi har "
-                "opprettet en ny til deg. Var det feil konto? Logg ut og logg inn med den du vanligvis bruker.",
-            )
+            welcome = _note("ok", _t("app.welcome_sso", email=me_email))
         elif ny:
-            welcome = _note("ok", f"<b>Velkommen til Sporløs!</b> Kontoen for {me_email} er klar.")
+            welcome = _note("ok", _t("app.welcome", email=me_email))
         plan_sec = ""
         if planinfo or usage_html or upgrade:
-            plan_sec = f"<h2 class=sec>Plan og forbruk</h2>{planinfo}{usage_html}{upgrade}"
+            plan_sec = f"<h2 class=sec>{_t('app.plan_h')}</h2>{planinfo}{usage_html}{upgrade}"
         return HTMLResponse(
-            f"""<!doctype html><html lang=no><meta charset=utf-8>
-<title>Sporløs — mine nettsteder</title>
+            f"""<!doctype html><html lang={brand.lang}><meta charset=utf-8>
+<title>{_t("app.title")}</title>
 <meta name=viewport content="width=device-width, initial-scale=1">
 {_BRAND_HEAD}
 <style>{_BRAND_CSS}{_CHROME_CSS}{_SSO_CSS}{_DANGER_CSS}{_USERS_CSS}
@@ -6370,7 +6376,7 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
 @media(max-width:560px){{.onboard form.add{{flex-direction:column}}.onboard form.add input{{width:100%;box-sizing:border-box}}}}</style>
 <div class=wrap>
 {_site_nav(request)}
-<h1>Mine nettsteder</h1>
+<h1>{_t('app.h1')}</h1>
 {welcome}
 {deleted_flash}
 {verify_banner}
@@ -6380,9 +6386,9 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
 {sites_head}
 {sites_block}
 {plan_sec}
-<h2 class=sec>API-tilgang</h2>
+<h2 class=sec>{_t('app.api_h')}</h2>
 {api_html}
-<h2 class=sec>Konto</h2>
+<h2 class=sec>{_t('app.account_h')}</h2>
 {export_html}
 {users_html}
 {pw_flash}
@@ -6390,22 +6396,23 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
 {sso_html}
 {dpa_html}
 {delete_html}
-<p class=fine style="margin-top:1.5rem">Cookieløs · ingen IP lagret · samtykkefri</p>
+<p class=fine style="margin-top:1.5rem">{_t('common.footnote')}</p>
 </div>
-{_SITE_FOOTER}"""
+{_site_footer(brand)}"""
         )
 
     period = request.query_params.get("period", "7")
     if period not in _DASH_PERIODS:
         period = "7"
     label, days = _DASH_PERIODS[period]
+    label = _t(label)
     # CSV export reads raw events only (at most 90 days back).
     export_period = period if period in _PERIODS else "90"
 
     s = store.stats(site["id"], days)
     # Flagg slås opp på engelsk navn FØR oversettelse til norsk visningsnavn
     s["countries"] = [
-        {**c, "ikon": icons.flag(c["k"]), "k": country_no(c["k"])} for c in s["countries"]
+        {**c, "ikon": icons.flag(c["k"]), "k": _country(c["k"])} for c in s["countries"]
     ]
     s["devices"] = _devices_no(s["devices"])
     prev = store.kpis(site["id"], days, offset=1)
@@ -6419,7 +6426,7 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
 
     # Periodevelger
     tabs = " ".join(
-        f'<a href="/app?site={escape(public_id)}&period={k}" class="{"on" if k == period else ""}">{escape(v[0])}</a>'
+        f'<a href="/app?site={escape(public_id)}&period={k}" class="{"on" if k == period else ""}">{escape(_t(v[0]))}</a>'
         for k, v in _DASH_PERIODS.items()
     )
 
@@ -6432,25 +6439,14 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
     # <details> nederst, og ferske kunder fant den aldri (kunde-klarhets-revisjon).
     _snip = escape(
         f'<script defer data-site="{public_id}" '
-        f'data-api="{PUBLIC_BASE}/api/event" src="{PUBLIC_BASE}/sporlos.js"></script>'
+        f'data-api="{_base()}/api/event" src="{_base()}/sporlos.js"></script>'
     )
     # Gate på ALL-TIME (aldri mottatt event), ikke periode-tomt — ellers får en
     # etablert site «Steg 2: lim inn koden» igjen i en stille uke (review-funn).
     onboard_card = ""
     if store.last_event_at(site["id"]) is None:
         onboard_card = (
-            '<div class="card block" style="border:1px solid var(--accent)">'
-            "<h3>Steg 2: lim inn sporingskoden</h3>"
-            '<p class=muted style="margin:.2rem 0 .6rem">Lim den inn rett før '
-            "&lt;/head&gt; på sidene du vil måle, så er du i gang. Ingen cookies og "
-            "ingen samtykkebanner å sette opp.</p>"
-            f'<pre id=snip style="white-space:pre-wrap;word-break:break-all">{_snip}</pre>'
-            '<button class=btn onclick="navigator.clipboard.writeText('
-            "document.getElementById('snip').textContent).then(()=>{this.textContent='Kopiert ✓'})\" "
-            'style="font-size:.9rem;padding:.45rem .9rem">Kopier koden</button>'
-            '<p class=muted style="font-size:.82rem;margin:.7rem 0 0">Bruker du WordPress eller '
-            'Shopify? <a href="https://wordpress.org/plugins/sporlos-analytics/">WordPress-utvidelse</a> · '
-            '<a href="/shopify">Shopify-veiledning</a></p></div>'
+            _t("site.onboard", snip=_snip)
         )
 
     # KPI-band v2: unike eier blikket (stort kort m/ sparkline + forseglet-badge),
@@ -6461,17 +6457,17 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
     if rollups:
         hero_badge = (
             f'<span class=segl-badge>{_segl_badge(15, "var(--bg)")}'
-            f"{anchored}/{len(rollups)} forankret</span>"
+            f"{anchored}/{len(rollups)}{_t('site.anchored_of')}"
         )
     if s["pageviews"] == 0:
         siden = _siden(store.last_event_at(site["id"]))
         livstegn = (
-            f"Sporingsskriptet er aktivt og lytter. Siste livstegn {siden}."
+            _t("site.listening", ago=siden)
             if siden
-            else "Legg inn sporingskoden nederst, så dukker tallene opp her."
+            else _t("site.add_code")
         )
         puls = (
-            '<span class=puls><span class=dot></span>tilkoblet</span>'
+            f'<span class=puls><span class=dot></span>{_t("site.connected")}</span>'
             if siden
             else ""
         )
@@ -6480,13 +6476,13 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
             '<svg class=vm viewBox="0 0 64 64" aria-hidden=true>'
             '<circle cx="32" cy="32" r="16" fill="none" stroke="currentColor" stroke-width="7"/>'
             '<line x1="17" y1="51" x2="47" y2="13" stroke="currentColor" stroke-width="7" stroke-linecap="round"/></svg>'
-            f"<b>Ingen besøk målt i {label.lower()}</b><small>{livstegn}</small>{puls}</div>"
+            f"<b>{_t('site.no_visits', period=label.lower())}</b><small>{livstegn}</small>{puls}</div>"
         )
     else:
         kpiband = f"""<div class=kpiband>
   <div class="card kpihero">
     <div class=top>
-      <div><div class=lbl title="{_visitors_title(days)}">{_visitors_label(days).capitalize()} · {escape(label)}</div>
+      <div><div class=lbl title="{_visitors_title(days)}">{_visitors_label(days, s['visitors']).capitalize()} · {escape(label)}</div>
       <div class=big>{_fmt_n(s['visitors'])}</div>
       {_delta(s['visitors'], prev['visitors']) or '<small class="d d0">&nbsp;</small>'}</div>
       {hero_badge}
@@ -6494,17 +6490,17 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
     {chart}
   </div>
   <div class=kpisec>
-    <div class="card kpi" title="{_SESSION_TITLE}"><b>{_fmt_n(s['sessions'])}</b><span>besøk</span>{_delta(s['sessions'], prev['sessions'])}</div>
-    <div class="card kpi"><b>{_fmt_n(s['pageviews'])}</b><span>sidevisninger</span>{_delta(s['pageviews'], prev['pageviews'])}</div>
-    <div class="card kpi" title="{_BOUNCE_TITLE}"><b>{_fmt_pct(s['bounce_rate'])}</b><span>fluktfrekvens</span>{_delta(s['bounce_rate'], prev['bounce_rate'], invert=True)}</div>
-    <div class="card kpi" title="{_DEPTH_TITLE}"><b>{_fmt_dec(s['views_per_session'])}</b><span>sider per besøk</span></div>
+    <div class="card kpi" title="{_t('kpi.session_title')}"><b>{_fmt_n(s['sessions'])}</b><span>{_tn('kpi.visits', s['sessions'])}</span>{_delta(s['sessions'], prev['sessions'])}</div>
+    <div class="card kpi"><b>{_fmt_n(s['pageviews'])}</b><span>{_tn('kpi.pageviews', s['pageviews'])}</span>{_delta(s['pageviews'], prev['pageviews'])}</div>
+    <div class="card kpi" title="{_t('kpi.bounce_title')}"><b>{_fmt_pct(s['bounce_rate'])}</b><span>{_t('kpi.bounce')}</span>{_delta(s['bounce_rate'], prev['bounce_rate'], invert=True)}</div>
+    <div class="card kpi" title="{_t('kpi.depth_title')}"><b>{_fmt_dec(s['views_per_session'])}</b><span>{_t('kpi.depth')}</span></div>
   </div>
 </div>"""
 
     goals_html = _goals_html(goals, public_id)
     funnels_html = _funnels_html(funnels, public_id)
     conv_dim = request.query_params.get("conv") or "source"
-    if conv_dim not in _GOAL_CONV_DIM_LABELS:
+    if conv_dim not in _GOAL_CONV_DIMS:
         conv_dim = "source"
     if goals:
         goals_html = _goals_html(
@@ -6527,28 +6523,20 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
         for tr in transitions
     )
     nav_html = (
-        "<h3>Navigasjonsstier</h3>"
-        '<p style="color:var(--muted);font-size:.85rem">De vanligste overgangene fra side til side i samme besøk.</p>'
-        "<table><tr><th>Fra → Til</th><th>Antall</th></tr>"
-        f"{nav_rows or '<tr><td>ingen overganger enda</td><td></td></tr>'}</table>"
+        _t("site.paths", rows=nav_rows or "<tr><td>" + _t("site.no_paths") + "</td><td></td></tr>")
     )
     event_rows = "".join(
         f'<tr><td>{escape(e["k"])}</td><td>{e["u"]}</td><td>{e["n"]}</td></tr>' for e in events
     )
     events_html = (
-        "<h3>Hendelser</h3>"
-        '<p class=hint>Egne hendelser du selv sender: '
-        "<code>sporlos('navn')</code> i JS, eller <code>data-sporlos-event=\"navn\"</code> "
-        'på en knapp/lenke. Kjøp med beløp/produkter: se <a href="/utviklere">E-handel</a>.</p>'
-        "<table><tr><th>Hendelse</th><th>Unike</th><th>Totalt</th></tr>"
-        f"{event_rows or '<tr><td>ingen hendelser enda</td><td></td><td></td></tr>'}</table>"
+        _t("site.events", rows=event_rows or "<tr><td>" + _t("site.no_events") + "</td><td></td><td></td></tr>")
     )
     # Verifiserbare tall (B): forseglet hash per dag, status forankret/venter
     verify_html = _verify_table(rollups, public_id)
 
     # Kampanjer (UTM) — vises kun når det finnes kampanjetrafikk i perioden.
     camp_rows = "".join(
-        f"<tr><td>{escape(' · '.join(x for x in (c['source'], c['medium'], c['campaign']) if x) or 'ukjent')}</td>"
+        f"<tr><td>{escape(' · '.join(x for x in (c['source'], c['medium'], c['campaign']) if x) or _t("common.unknown"))}</td>"
         f"<td style='text-align:right;color:var(--muted);width:5rem'>{c['visitors']}</td>"
         f"<td style='text-align:right;color:var(--muted);width:5rem'>{c['n']}</td></tr>"
         for c in s["campaigns"]
@@ -6556,10 +6544,7 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
     campaigns_html = ""
     if camp_rows:
         campaigns_html = (
-            "<h3>Kampanjer (UTM)</h3>"
-            "<table><tr><th style='text-align:left;color:var(--muted);font-size:.85rem'>Kilde · medium · kampanje</th>"
-            "<th style='text-align:right;color:var(--muted);font-size:.85rem'>Unike</th>"
-            f"<th style='text-align:right;color:var(--muted);font-size:.85rem'>Visninger</th></tr>{camp_rows}</table>"
+            _t("site.campaigns", rows=camp_rows)
         )
 
     ecom_html = _ecom_html(site["id"], days)
@@ -6572,27 +6557,26 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
     ai = store.ai_referrals(site["id"], days)
     sok_conn = store.get_search_connection(site["id"])
     sok_flash = {
-        "ok": '<p style="background:var(--ok-bg);color:var(--ok-ink);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Search Console er koblet til — tallene hentes ved neste synk (i natt, eller kjør synk manuelt).</p>',
-        "delvis": '<p style="background:var(--warn-bg);color:var(--warn);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Koblet til Google, men fant ingen Search Console-property som matcher domenet — sjekk at kontoen din har tilgang til property-en.</p>',
-        "avbrutt": '<p style="background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Tilkoblingen ble avbrutt — ingenting er lagret.</p>',
-        "feil": '<p style="background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem">Google ga oss ikke varig tilgang — prøv igjen (fjern ev. Sporløs under myaccount.google.com → Sikkerhet → tredjepartstilgang først).</p>',
+        "ok": _t('gsc.ok'),
+        "delvis": _t('gsc.partial'),
+        "avbrutt": _t('gsc.aborted'),
+        "feil": _t('gsc.failed'),
     }.get(request.query_params.get("gsc") or "", "")
     if sok_conn:
         sok_conn_html = (
-            '<p class=fine style="margin:.6rem 0 0">Koblet til Search Console'
-            + (f' som {escape(sok_conn["connected_email"])}' if sok_conn.get("connected_email") else "")
+            f'<p class=fine style="margin:.6rem 0 0">{_t("gsc.connected")}'
+            + (f' {_t("gsc.as")} {escape(sok_conn["connected_email"])}' if sok_conn.get("connected_email") else "")
             + (f' <code>{escape(sok_conn["gsc_property"])}</code>' if sok_conn.get("gsc_property") else "")
             + ' · <form method=post action="/app/seo/disconnect" style="display:inline">'
             f'<input type=hidden name=site value="{escape(public_id)}">'
             '<button style="background:none;border:0;padding:0;color:var(--err);cursor:pointer;'
-            'font-size:inherit;text-decoration:underline">Koble fra</button></form></p>'
+            f'font-size:inherit;text-decoration:underline">{_t("gsc.disconnect")}</button></form></p>'
         )
     elif _HAS_GOOGLE:
         sok_conn_html = (
             f'<p style="margin:.6rem 0 0"><a class=btn href="/app/seo/connect?site={escape(public_id)}" '
-            'style="font-size:.9rem;padding:.45rem .9rem">Koble til Google Search Console</a> '
-            '<span class=fine>— godkjenn med Google-kontoen som eier nettstedet, så henter vi '
-            'søkeord, klikk og posisjoner automatisk.</span></p>'
+            f'style="font-size:.9rem;padding:.45rem .9rem">{_t("gsc.connect")}</a> '
+            f'<span class=fine>{_t("gsc.connect_hint")}</span></p>'
         )
     else:
         sok_conn_html = ""
@@ -6608,13 +6592,13 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
         sok_stat = (
             '<div style="display:flex;gap:.6rem 1.8rem;flex-wrap:wrap;margin:.4rem 0 1rem">'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_n(g["clicks"])}</div>'
-            f'<small style="color:var(--muted)">klikk fra Google</small> {_delta(g["clicks"], gp["clicks"])}</div>'
+            f'<small style="color:var(--muted)">{_tn('search.clicks_google', g["clicks"])}</small> {_delta(g["clicks"], gp["clicks"])}</div>'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_n(g["impressions"])}</div>'
-            f'<small style="color:var(--muted)">visninger i søk</small> {_delta(g["impressions"], gp["impressions"])}</div>'
+            f'<small style="color:var(--muted)">{_tn('search.impressions', g["impressions"])}</small> {_delta(g["impressions"], gp["impressions"])}</div>'
             f'<div><div style="font-size:1.45rem;font-weight:700">{g["position"] if g["position"] is not None else "–"}</div>'
-            f'<small style="color:var(--muted)">snittposisjon</small> {pos_delta}</div>'
+            f'<small style="color:var(--muted)">{_t('search.position')}</small> {pos_delta}</div>'
             f'<div><div style="font-size:1.45rem;font-weight:700">{_fmt_n(ai["visitors"])}</div>'
-            f'<small style="color:var(--muted)">besøk fra KI-assistenter</small> {_delta(ai["visitors"], aip["visitors"])}</div>'
+            f'<small style="color:var(--muted)">{_tn('search.ai_visits', ai["visitors"])}</small> {_delta(ai["visitors"], aip["visitors"])}</div>'
             "</div>"
         )
         q_rows = "".join(
@@ -6632,27 +6616,25 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
         )
         sok_tables = (
             '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:1rem">'
-            "<div><table><tr><th>Søkeord</th><th style='text-align:right'>Klikk</th>"
-            "<th style='text-align:right'>Visn.</th><th style='text-align:right'>Pos.</th></tr>"
-            f"{q_rows or '<tr><td>ingen søkeord i perioden</td><td></td><td></td><td></td></tr>'}</table></div>"
-            "<div><table><tr><th>Sider fra søk</th><th style='text-align:right'>Klikk</th>"
-            "<th style='text-align:right'>Visn.</th></tr>"
-            f"{p_rows or '<tr><td>ingen sider i perioden</td><td></td><td></td></tr>'}</table></div></div>"
+            f"<div><table><tr><th>{_t('search.th_query')}</th><th style='text-align:right'>{_t('search.th_clicks')}</th>"
+            f"<th style='text-align:right'>{_t('search.th_views')}</th><th style='text-align:right'>{_t('search.th_pos')}</th></tr>"
+            f"{q_rows or '<tr><td>' + _t("search.no_terms") + '</td><td></td><td></td><td></td></tr>'}</table></div>"
+            f"<div><table><tr><th>{_t('search.th_pages')}</th><th style='text-align:right'>{_t('search.th_clicks')}</th>"
+            f"<th style='text-align:right'>{_t('search.th_views')}</th></tr>"
+            f"{p_rows or '<tr><td>' + _t("search.no_pages") + '</td><td></td><td></td></tr>'}</table></div></div>"
         )
         extras = []
         if sk["bing"]["clicks"] or sk["bing"]["impressions"]:
             extras.append(
-                f"Bing: <b>{_fmt_n(sk['bing']['clicks'])}</b> klikk · "
-                f"{_fmt_n(sk['bing']['impressions'])} visninger."
+                _search_other("Bing", sk["bing"])
             )
         if sk["gmc"]["clicks"] or sk["gmc"]["impressions"]:
             extras.append(
-                f"Google Shopping: <b>{_fmt_n(sk['gmc']['clicks'])}</b> klikk · "
-                f"{_fmt_n(sk['gmc']['impressions'])} visninger."
+                _search_other("Google Shopping", sk["gmc"])
             )
         ai_src = store.ai_referral_sources(site["id"], days)
         if ai_src:
-            extras.append("KI-assistenter: " + " · ".join(
+            extras.append(_t("search.ai_label") + " · ".join(
                 f"{escape(_AI_NAMES.get(a['k'].removeprefix('www.'), a['k']))} <b>{a['u']}</b>"
                 for a in ai_src
             ) + ".")
@@ -6661,21 +6643,15 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
             if extras else ""
         )
         sok_html = (
-            '<h3 id=sok>Søk og KI</h3>'
-            "<p class=hint>Hvordan folk finner deg: Google/Bing-søk (Search Console-tall) "
-            "og henvisninger fra KI-assistenter målt av Sporløs selv.</p>"
+            _t("search.intro")
             + sok_flash + sok_stat + sok_tables + sok_extra + sok_conn_html
-            + '<p style="color:var(--muted);font-size:.78rem;margin:.6rem 0 0">Søketall synkes '
-            "daglig og har 1–2 døgns forsinkelse, så perioden slutter i forgårs. "
-            "Besøk fra KI-assistenter telles fortløpende.</p>"
+            + _t("search.sync_note")
         )
     elif sok_conn_html or sok_flash:
         # Ingen søkedata enda, men tilkobling er mulig/gjort — vis seksjonen som
         # onboarding i stedet for å gjemme featuren til første synk.
         sok_html = (
-            '<h3 id=sok>Søk og KI</h3>'
-            "<p class=hint>Se hvilke søkeord folk finner deg på i Google, og hvor mange "
-            "besøk KI-assistenter sender deg, rett i Sporløs.</p>"
+            _t("search.onboard")
             + sok_flash + sok_conn_html
         )
 
@@ -6696,27 +6672,24 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
         f'<input type=hidden name=site value="{escape(public_id)}">'
         f'<input type=hidden name=on value="{0 if pub_on else 1}">'
         '<button class=btn style="font-size:.8rem;padding:.25rem .6rem">'
-        f'{"Skru av delingen" if pub_on else "Del med åpen lenke"}</button></form>'
+        f'{_t("share.off") if pub_on else _t("share.on")}</button></form>'
     )
     if pub_on:
         pub_text = (
-            '<span style="color:var(--ok)">● Delt.</span> Alle med lenken '
-            f'<a href="/p/{escape(public_id)}">sporlos.no/p/{escape(public_id)}</a> ser tallene, '
-            "uten å logge inn og uten å kunne endre noe."
+            _t("share.text_on", id=escape(public_id), host=brands.current().domain)
         )
     else:
         pub_text = (
-            "Ikke delt. Bare du ser tallene. Deling gir en åpen lenke som bare viser tallene "
-            "(som vår egen <a href=/demo>demo</a>), og som du kan gi til styret, kunder eller annonsører."
+            _t("share.text_off")
         )
     public_html = (
-        '<div class="card block"><h3>Offentlig dashboard</h3>'
+        f'<div class="card block"><h3>{_t("share.h")}</h3>'
         f'<p class=muted style="font-size:.85rem">{pub_text}{toggle_btn}</p></div>'
     )
 
     return HTMLResponse(
-        f"""<!doctype html><html lang=no><meta charset=utf-8>
-<title>Sporløs — {escape(site['domain'])}</title>
+        f"""<!doctype html><html lang={brand.lang}><meta charset=utf-8>
+<title>{_t("site.title", domain=escape(site['domain']))}</title>
 <meta name=viewport content="width=device-width, initial-scale=1">
 {_BRAND_HEAD}
 <style>{_BRAND_CSS}{_CHROME_CSS}{_DASH_CSS}{_DANGER_CSS}{_SUMMARY_CSS}</style>
@@ -6725,43 +6698,41 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
 {verify_banner}
 <div class=head><h1>{escape(site['domain'])}</h1><div class=tabs>{tabs}</div></div>
 {kpiband}
-{_LONG_HINT if period in _LONG_PERIODS else ""}
+{_long_hint() if period in _LONG_PERIODS else ""}
 {sum_html}
 {onboard_card}
 {notes_card}
-<p class=muted style="font-size:.8rem;margin:.3rem 0 .9rem">Last ned CSV (regneark{", siste 90 dager" if export_period != period else ""}):
-  <a href="/app/export?site={escape(public_id)}&period={export_period}&what=tidsserie">tidsserie</a> ·
-  <a href="/app/export?site={escape(public_id)}&period={export_period}&what=sider">sider</a> ·
-  <a href="/app/export?site={escape(public_id)}&period={export_period}&what=kilder">kilder</a> ·
-  <a href="/app/export?site={escape(public_id)}&period={export_period}&what=land">land</a>
-  · <a href="/app/export/alt?site={escape(public_id)}" title="Alt vi har lagret om nettstedet, som ZIP">Last ned alle data (ZIP)</a>
-  · <a href="/app/rapport?site={escape(public_id)}&period={escape(period)}" title="Utskriftsvennlig rapport (PDF via nettleseren)">Rapport</a>
-  · <a href="#" id=barstoggle>Vis/skjul søyler</a></p>
+<p class=muted style="font-size:.8rem;margin:.3rem 0 .9rem">{_t("site.csv", limit=_t("site.csv_limit") if export_period != period else "")}
+  <a href="/app/export?site={escape(public_id)}&period={export_period}&what=tidsserie">{_t('csv.file.tidsserie')}</a> ·
+  <a href="/app/export?site={escape(public_id)}&period={export_period}&what=sider">{_t('csv.file.sider')}</a> ·
+  <a href="/app/export?site={escape(public_id)}&period={export_period}&what=kilder">{_t('csv.file.kilder')}</a> ·
+  <a href="/app/export?site={escape(public_id)}&period={export_period}&what=land">{_t('csv.file.land')}</a>
+  · <a href="/app/export/alt?site={escape(public_id)}" title="{_t('export.site_title')}">{_t('export.button')}</a>
+  · <a href="/app/rapport?site={escape(public_id)}&period={escape(period)}" title="{_t('site.report_title')}">{_t('site.report')}</a>
+  · <a href="#" id=barstoggle>{_t('common.toggle_bars')}</a></p>
 <div class=grid>
-  <div class=card><h3>Topp sider</h3>{table(s['top_paths'], 'path')}</div>
-  <div class=card><h3>Topp kilder</h3><p class=hint>Hvor trafikken kommer fra. «direkte» betyr at adressen ble skrevet inn eller åpnet fra et bokmerke.</p>{table(s['top_sources'], 'src')}</div>
-  <div class=card><h3>Inngangssider</h3><p class=hint>Første side i besøket</p>{table(flow['entries'], 'path')}</div>
-  <div class=card><h3>Utgangssider</h3><p class=hint>Siste side før besøkeren gikk</p>{table(flow['exits'], 'path')}</div>
-  <div class=card><h3>Land</h3>{table(s['countries'], 'k')}</div>
-  <div class=card><h3>Fylke / region</h3>{table(s['regions'], 'k')}</div>
-  <div class=card><h3>Enheter</h3>{table(s['devices'], 'k')}</div>
-  <div class=card><h3>Nettlesere</h3>{table(s['browsers'], 'k', icons.browser)}</div>
-  <div class=card><h3>Operativsystemer</h3>{table(s['os'], 'k', icons.os)}</div>
+  <div class=card><h3>{_t('table.top_pages')}</h3>{table(s['top_paths'], 'path')}</div>
+  <div class=card><h3>{_t('table.top_sources')}</h3><p class=hint>{_t('table.sources_hint')}</p>{table(s['top_sources'], 'src')}</div>
+  <div class=card><h3>{_t('table.entries')}</h3><p class=hint>{_t('table.entries_hint')}</p>{table(flow['entries'], 'path')}</div>
+  <div class=card><h3>{_t('table.exits')}</h3><p class=hint>{_t('table.exits_hint')}</p>{table(flow['exits'], 'path')}</div>
+  <div class=card><h3>{_t('table.countries')}</h3>{table(s['countries'], 'k')}</div>
+  <div class=card><h3>{_t('table.regions')}</h3>{table(s['regions'], 'k')}</div>
+  <div class=card><h3>{_t('table.devices')}</h3>{table(s['devices'], 'k')}</div>
+  <div class=card><h3>{_t('table.browsers')}</h3>{table(s['browsers'], 'k', icons.browser)}</div>
+  <div class=card><h3>{_t('table.os')}</h3>{table(s['os'], 'k', icons.os)}</div>
 </div>
 {blocks}
-<div class="card block"><details><summary>Vis sporingskode</summary>
-<pre>{escape(f'<script defer data-site="{public_id}" data-api="{PUBLIC_BASE}/api/event" src="{PUBLIC_BASE}/sporlos.js"></script>')}</pre>
-<p class=muted style="font-size:.82rem;margin:.5rem 0 0">Veiledninger:
-<a href="https://wordpress.org/plugins/sporlos-analytics/">WordPress</a> ·
-<a href="/shopify">Shopify</a></p></details></div>
+<div class="card block"><details><summary>{_t('site.show_code')}</summary>
+<pre>{escape(f'<script defer data-site="{public_id}" data-api="{_base()}/api/event" src="{_base()}/sporlos.js"></script>')}</pre>
+{'' if i18n.english() else _SHOW_CODE_GUIDES}</details></div>
 {public_html}
 {_site_delete_card(request, site, public_id)}
-<p class=footnote>Cookieløs · ingen IP lagret · samtykkefri ·
+<p class=footnote>{_t('common.footnote')} ·
 Geo: <a href="https://db-ip.com">IP Geolocation by DB-IP</a> (CC BY 4.0)</p>
 </div>
-{_SITE_FOOTER}
+{_site_footer(brand)}
 {_BARS_JS}
-{_CHART_JS}"""
+{_chart_js()}"""
     )
 
 
@@ -6777,11 +6748,13 @@ def seo_page(request):
     if period not in _PERIODS or period == "1":
         period = "7"  # «i dag» er meningsløst med GSC-forsinkelsen
     label, days = _PERIODS[period]
+    label = _t(label)
+    brand = brands.current()
     rows_data = store.seo_overview(user["tid"], days)
     any_search = any(s["clicks"] or s["impressions"] or s["bing_clicks"] for s in rows_data)
 
     tabs = " ".join(
-        f'<a href="/app/seo?period={k}" class="{"on" if k == period else ""}">{escape(v[0])}</a>'
+        f'<a href="/app/seo?period={k}" class="{"on" if k == period else ""}">{escape(_t(v[0]))}</a>'
         for k, v in _PERIODS.items()
         if k != "1"
     )
@@ -6797,20 +6770,12 @@ def seo_page(request):
     setup = ""
     if not any_search:
         setup = (
-            '<div class=card><b>Kom i gang med søkedata</b>'
-            '<p class=fine style="margin:.4rem 0 0">Sporløs henter tallene fra Google Search '
-            "Console og Bing Webmaster Tools og matcher automatisk mot nettstedene dine — "
-            "ingen oppsett per nettsted.</p>"
-            '<ol class=fine style="margin:.5rem 0 0;padding-left:1.2rem">'
-            "<li>Sett <code>GSC_SERVICE_ACCOUNT</code> (service account-JSON) og/eller "
-            "<code>BING_WEBMASTER_API_KEY</code> i miljøet.</li>"
-            "<li>Gi service-kontoens e-postadresse lesetilgang på hver property i Search Console.</li>"
-            "<li>Kjør <code>python -m app.manage seo-sync</code> (og legg den i daglig cron).</li></ol></div>"
+            _t("seo.setup")
         )
 
     return HTMLResponse(
-        f"""<!doctype html><html lang=no><meta charset=utf-8>
-<title>Sporløs — søk og KI på tvers</title>
+        f"""<!doctype html><html lang={brand.lang}><meta charset=utf-8>
+<title>{_t('seo.title')}</title>
 <meta name=viewport content="width=device-width, initial-scale=1">
 {_BRAND_HEAD}
 <style>{_BRAND_CSS}{_CHROME_CSS}
@@ -6834,18 +6799,17 @@ td.num b{{display:block;color:var(--ink);font-weight:700;font-variant-numeric:ta
 @media(max-width:640px){{.card{{overflow-x:auto}}th:first-child,td:first-child{{width:8rem}}}}</style>
 <div class=wrap>
 {_site_nav(request)}
-<h1>Søk og KI på tvers</h1>
-<p class=fine style="margin:0 0 .8rem">Google/Bing-søk og henvisninger fra KI-assistenter for alle nettstedene dine i én tabell, {escape(label)}.</p>
+<h1>{_t('seo.h1')}</h1>
+<p class=fine style="margin:0 0 .8rem">{_t('seo.lede', period=escape(label))}</p>
 <div class=ovtabs>{tabs}</div>
 {setup}
 <div class=card>
-<table><tr><th>Nettsted</th><th>G-klikk</th><th>Visn.</th><th>Pos.</th><th>Bing</th><th>KI-besøk</th></tr>
-{trows or '<tr><td>ingen nettsteder enda</td><td></td><td></td><td></td><td></td><td></td></tr>'}</table>
+<table><tr><th>{_t('app.th_site')}</th><th>{_t('seo.th_clicks')}</th><th>{_t('search.th_views')}</th><th>Pos.</th><th>Bing</th><th>{_t('seo.th_ai')}</th></tr>
+{trows or '<tr><td>' + _t("seo.none") + '</td><td></td><td></td><td></td><td></td><td></td></tr>'}</table>
 </div>
-<p class=fine>Klikk/visninger/posisjon: Google Search Console (1–2 døgns forsinkelse, så perioden slutter i forgårs).
-Bing: Bing Webmaster Tools. KI-besøk: unike besøkende henvist fra KI-assistenter, målt fortløpende av Sporløs.</p>
+{_t('seo.note')}
 </div>
-{_SITE_FOOTER}"""
+{_site_footer(brand)}"""
     )
 
 
@@ -6864,11 +6828,13 @@ def report_page(request):
     if period not in _DASH_PERIODS or period == "1":
         period = "30"
     label, days = _DASH_PERIODS[period]
+    label = _t(label)
+    brand = brands.current()
 
     facts = insights.summary(site["id"], days)
     s = store.stats(site["id"], days)
     s["countries"] = [
-        {**c, "ikon": icons.flag(c["k"]), "k": country_no(c["k"])} for c in s["countries"]
+        {**c, "ikon": icons.flag(c["k"]), "k": _country(c["k"])} for c in s["countries"]
     ]
     s["devices"] = _devices_no(s["devices"])
     series = store.timeseries(site["id"], days)
@@ -6877,16 +6843,16 @@ def report_page(request):
     kpis_html = (
         '<div class=rp-kpis>'
         f'<div class=rp-kpi><div class=n>{_fmt_n(k["visitors"]["now"])}</div>'
-        f'<div class=l>{escape(_visitors_label(days))}</div>'
+        f'<div class=l>{escape(_visitors_label(days, k["visitors"]["now"]))}</div>'
         f'{_delta(k["visitors"]["now"], k["visitors"]["prev"])}</div>'
         f'<div class=rp-kpi><div class=n>{_fmt_n(k["pageviews"]["now"])}</div>'
-        f'<div class=l>sidevisninger</div>{_delta(k["pageviews"]["now"], k["pageviews"]["prev"])}</div>'
+        f'<div class=l>{_tn('kpi.pageviews', k["pageviews"]["now"])}</div>{_delta(k["pageviews"]["now"], k["pageviews"]["prev"])}</div>'
         f'<div class=rp-kpi><div class=n>{_fmt_n(k["sessions"]["now"])}</div>'
-        f'<div class=l>besøk</div>{_delta(k["sessions"]["now"], k["sessions"]["prev"])}</div>'
+        f'<div class=l>{_tn('kpi.visits', k["sessions"]["now"])}</div>{_delta(k["sessions"]["now"], k["sessions"]["prev"])}</div>'
         f'<div class=rp-kpi><div class=n>{_fmt_pct(k["bounce_rate"]["now"], 0)}</div>'
-        f'<div class=l>fluktfrekvens</div>{_delta(k["bounce_rate"]["now"], k["bounce_rate"]["prev"], invert=True)}</div>'
+        f'<div class=l>{_t('kpi.bounce')}</div>{_delta(k["bounce_rate"]["now"], k["bounce_rate"]["prev"], invert=True)}</div>'
         f'<div class=rp-kpi><div class=n>{_fmt_dec(k["views_per_session"]["now"], 1)}</div>'
-        '<div class=l>sider per besøk</div></div>'
+        f'<div class=l>{_t("kpi.depth")}</div></div>'
         "</div>"
     )
 
@@ -6917,27 +6883,27 @@ def report_page(request):
     notes_block = ""
     if notes:
         notes_block = (
-            '<div class="card block"><h3>Merknader</h3>' + summary.notes_html(notes) + "</div>"
+            f'<div class="card block"><h3>{_t("report.notes")}</h3>' + summary.notes_html(notes) + "</div>"
         )
     rollups = store.recent_rollups(site["id"])
     verify_block = f'<div class="card block">{_verify_table(rollups, public_id)}</div>' if rollups else ""
 
     top_lists = (
         '<div class=grid>'
-        f'<div class=card><h3>Topp sider</h3>{_stat_table(s["top_paths"], "path")}</div>'
-        f'<div class=card><h3>Topp kilder</h3>{_stat_table(s["top_sources"], "src")}</div>'
-        f'<div class=card><h3>Land</h3>{_stat_table(s["countries"], "k")}</div>'
-        f'<div class=card><h3>Enheter</h3>{_stat_table(s["devices"], "k")}</div>'
+        f'<div class=card><h3>{_t('table.top_pages')}</h3>{_stat_table(s["top_paths"], "path")}</div>'
+        f'<div class=card><h3>{_t('table.top_sources')}</h3>{_stat_table(s["top_sources"], "src")}</div>'
+        f'<div class=card><h3>{_t('table.countries')}</h3>{_stat_table(s["countries"], "k")}</div>'
+        f'<div class=card><h3>{_t('table.devices')}</h3>{_stat_table(s["devices"], "k")}</div>'
         "</div>"
     )
     period_links = " ".join(
         f'<a href="/app/rapport?site={escape(public_id)}&period={key}" '
-        f'class="{"on" if key == period else ""}">{escape(label_txt)}</a>'
+        f'class="{"on" if key == period else ""}">{escape(_t(label_txt))}</a>'
         for key, (label_txt, _d) in _DASH_PERIODS.items() if key != "1"
     )
     return HTMLResponse(
-        f"""<!doctype html><html lang=no><meta charset=utf-8>
-<title>Sporløs — rapport — {escape(site['domain'])}</title>
+        f"""<!doctype html><html lang={brand.lang}><meta charset=utf-8>
+<title>{_t("report.title", domain=escape(site['domain']))}</title>
 <meta name=viewport content="width=device-width, initial-scale=1">
 {_BRAND_HEAD}
 <style>{_BRAND_CSS}{_CHROME_CSS}{_DASH_CSS}{_SUMMARY_CSS}
@@ -6963,13 +6929,13 @@ def report_page(request):
 <div class=wrap style="max-width:780px;margin:0 auto;padding:0 1.2rem 3rem">
 {_site_nav(request)}
 <div class="rp-actions noprint">
-  <button class=btn onclick="window.print()" style="padding:.45rem .9rem">Skriv ut / lagre som PDF</button>
-  <a href="/app?site={escape(public_id)}&period={escape(period)}" class=fine style="text-decoration:underline">Tilbake til dashbordet</a>
+  <button class=btn onclick="window.print()" style="padding:.45rem .9rem">{_t('report.print')}</button>
+  <a href="/app?site={escape(public_id)}&period={escape(period)}" class=fine style="text-decoration:underline">{_t('report.back')}</a>
   <span class=tabs>{period_links}</span>
 </div>
 <div class=rp-head>
   <div><h1>{escape(site['domain'])}</h1>
-  <p class=rp-meta>Rapport · {escape(label)} ({escape(facts['start'])} – {escape(facts['end'])}) · laget {_no_date(today.isoformat())}</p></div>
+  <p class=rp-meta>{_t('report.meta', period=escape(label), start=escape(_iso_date(facts['start'])), end=escape(_iso_date(facts['end'])), made=_no_date(today.isoformat()))}</p></div>
 </div>
 <div class=card>{summary.render_inner(facts)}</div>
 {kpis_html}
@@ -6981,9 +6947,9 @@ def report_page(request):
 {search_html}
 {notes_block}
 {verify_block}
-<p class=footnote>Cookieløs · ingen IP lagret · samtykkefri · Rapport fra Sporløs (sporlos.no)</p>
+<p class=footnote>{_t('common.footnote')} · {_t('report.from')}</p>
 </div>
-{_CHART_JS}"""
+{_chart_js()}"""
     )
 
 
@@ -7153,6 +7119,7 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
 # Ingestion må ta imot cross-origin beacons fra ethvert kunde-domene.
 # Trygt her fordi vi aldri bruker cookies/credentials (cookieløst by design).
 middleware = [
+    Middleware(BrandMiddleware),
     Middleware(SecurityHeadersMiddleware),
     Middleware(
         CORSMiddleware,

@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS tenants (
     vipps_charged_through TEXT,
     cancelled_at TEXT,
     deletion_warned_at TEXT,
+    brand TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS users (
@@ -393,6 +394,7 @@ def init_db() -> None:
             cur.execute("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS plan_ends_at TEXT")
             cur.execute("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS cancelled_at TEXT")
             cur.execute("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS deletion_warned_at TEXT")
+            cur.execute("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS brand TEXT")
             # New tables (invites, ...) need no line here: the schema file above is all
             # CREATE ... IF NOT EXISTS and runs on every start, which creates them on an
             # existing database too. Same for _SQLITE_SCHEMA below.
@@ -432,6 +434,7 @@ def init_db() -> None:
                 "ALTER TABLE tenants ADD COLUMN plan_ends_at TEXT",
                 "ALTER TABLE tenants ADD COLUMN cancelled_at TEXT",
                 "ALTER TABLE tenants ADD COLUMN deletion_warned_at TEXT",
+                "ALTER TABLE tenants ADD COLUMN brand TEXT",
                 # Etter kolonne-migreringene — samme grunn som i PG-grenen over.
                 "CREATE INDEX IF NOT EXISTS events_site_ecom ON events (site_id) "
                 "WHERE revenue_cents IS NOT NULL",
@@ -600,9 +603,10 @@ def overview_stats(tenant_id: int, days: int = 7) -> list[dict]:
 
 
 def create_account(company: str, email: str, password_hash: str, trial_days: int = 30,
-                   dpa_version: str | None = None) -> tuple[int, int]:
+                   dpa_version: str | None = None, brand: str | None = None) -> tuple[int, int]:
     """Opprett tenant (trial) + første bruker. (tenant_id, user_id). Reiser ved dup epost.
-    dpa_version: the databehandleravtale version accepted at signup (app/dpa.py)."""
+    dpa_version: the databehandleravtale version accepted at signup (app/dpa.py).
+    brand: slug of the front the account was made on (app/brand.py), for mails sent later."""
     trial_ends = (datetime.now(timezone.utc) + timedelta(days=trial_days)).strftime(
         "%Y-%m-%d %H:%M:%S"
     )
@@ -639,6 +643,8 @@ def create_account(company: str, email: str, password_hash: str, trial_days: int
                 (tid, email.strip().lower(), password_hash),
             )
             uid = cur.lastrowid
+        if brand:
+            cur.execute(f"UPDATE tenants SET brand = {P} WHERE id = {P}", (brand, tid))
     return tid, uid
 
 
@@ -3055,6 +3061,14 @@ def delete_site(site_id: int, tenant_id: int) -> dict[str, int] | None:
         counts = _delete_sites(cur, [row["id"]])
     _site_cache.pop(row["public_id"], None)  # ingest stops counting it right away
     return counts
+
+
+def tenant_brand(tenant_id: int) -> str | None:
+    """Slug of the front the account was made on. None (older accounts) means Sporløs."""
+    with _cursor() as cur:
+        cur.execute(f"SELECT brand FROM tenants WHERE id = {P}", (tenant_id,))
+        row = cur.fetchone()
+    return row["brand"] if row else None
 
 
 def tenant_emails(tenant_id: int) -> list[str]:

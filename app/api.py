@@ -23,8 +23,8 @@ from datetime import datetime, timezone
 
 from starlette.responses import JSONResponse
 
-from app import botcount, store
-from app.useragent import BOT_CLASSES
+from app import botcount, export_en, i18n, store
+from app.useragent import BOT_CLASSES, BOT_CLASSES_EN
 
 _PERIOD_DAYS = {"1": 1, "7": 7, "30": 30, "90": 90, "180": 180, "365": 365}
 _MONTH_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
@@ -35,6 +35,20 @@ _MAX_BODY = 8192
 
 def _err(msg: str, status: int) -> JSONResponse:
     return JSONResponse({"error": msg}, status_code=status)
+
+
+def _en(rows: list[dict], field: str) -> list[dict]:
+    """Trackless answers in English: the placeholders the store writes itself (direkte, ukjent,
+    Annet, mobil) are translated in this one field. sporlos.no returns them as stored."""
+    if not i18n.english():
+        return rows
+    return [{**r, field: export_en.STORED.get(r[field], r[field])} for r in rows]
+
+
+def _en_stats(s: dict) -> dict:
+    """`_en` for the lists of /stats. Paths and campaign tags are the customer's own words."""
+    fields = {"top_sources": "src", "devices": "k", "browsers": "k", "os": "k", "countries": "k", "regions": "k"}
+    return {**s, **{name: _en(s[name], field) for name, field in fields.items() if name in s}}
 
 
 def _auth(request) -> dict | None:
@@ -50,10 +64,10 @@ def _site_and_days(request, key) -> tuple[dict | None, int, JSONResponse | None]
     public_id = request.query_params.get("site") or ""
     site = store.resolve_site(public_id) if public_id else None
     if not site or site["tenant_id"] != key["tenant_id"]:
-        return None, 0, _err("ukjent site — list dine med GET /api/v1/sites", 404)
+        return None, 0, _err(i18n.T("api.unknown_site_list"), 404)
     period = request.query_params.get("period", "7")
     if period not in _PERIOD_DAYS:
-        return None, 0, _err("period må være 1, 7, 30, 90, 180 eller 365", 400)
+        return None, 0, _err(i18n.T("api.period"), 400)
     return site, _PERIOD_DAYS[period], None
 
 
@@ -64,17 +78,17 @@ def _month(request) -> tuple[str | None, JSONResponse | None]:
     if label is None:
         return None, None
     if not _MONTH_RE.match(label):
-        return None, _err("month må være YYYY-MM", 400)
+        return None, _err(i18n.T("api.month"), 400)
     now = datetime.now(timezone.utc)
     if label > now.strftime("%Y-%m"):
-        return None, _err("month kan ikke være i fremtiden", 400)
+        return None, _err(i18n.T("api.month_future"), 400)
     return label, None
 
 
 def sites(request):
     key = _auth(request)
     if not key:
-        return _err("ugyldig eller manglende API-nøkkel", 401)
+        return _err(i18n.T("api.bad_key"), 401)
     out = [
         {"domain": s["domain"], "site": s["public_id"]}
         for s in store.list_sites(key["tenant_id"])
@@ -95,17 +109,17 @@ async def create_site(request):
     """
     key = _auth(request)
     if not key:
-        return _err("ugyldig eller manglende API-nøkkel", 401)
+        return _err(i18n.T("api.bad_key"), 401)
     body = await request.body()
     if len(body) > _MAX_BODY:
-        return _err("for stor forespørsel", 400)
+        return _err(i18n.T("api.too_big"), 400)
     try:
         data = json.loads(body or b"{}")
     except ValueError:
-        return _err('ugyldig JSON — send {"domain": "dittdomene.no"}', 400)
+        return _err(i18n.T("api.bad_json"), 400)
     domain = store.normalize_domain(data.get("domain")) if isinstance(data, dict) else ""
     if not domain:
-        return _err("domain må være et gyldig domenenavn (maks 253 tegn)", 400)
+        return _err(i18n.T("api.domain"), 400)
     tenant_id = key["tenant_id"]
     existing = store.get_site_by_domain(tenant_id, domain)
     if existing:
@@ -118,8 +132,7 @@ async def create_site(request):
     if site_lim is not None and store.monthly_usage(tenant_id)["sites"] >= site_lim:
         # Samme grense og samme norske ordlyd som dashbordet (/app?limit=sites).
         return _err(
-            f"Planen din har plass til {site_lim} nettsted"
-            f"{'er' if site_lim != 1 else ''} — oppgrader for å legge til flere.",
+            i18n.T("app.site_limit_one" if site_lim == 1 else "app.site_limit", n=site_lim),
             403,
         )
     try:
@@ -143,7 +156,7 @@ def stats(request):
     """KPI-er + topp-lister for perioden, med forrige periode til sammenligning."""
     key = _auth(request)
     if not key:
-        return _err("ugyldig eller manglende API-nøkkel", 401)
+        return _err(i18n.T("api.bad_key"), 401)
     site, days, err = _site_and_days(request, key)
     if err:
         return err
@@ -155,20 +168,20 @@ def stats(request):
         prev = store.kpis(site["id"], window=store.month_window(month, offset=1))
         return JSONResponse(
             {"site": request.query_params.get("site"), "month": month,
-             "stats": s, "previous_period": prev}
+             "stats": _en_stats(s), "previous_period": prev}
         )
     s = store.stats(site["id"], days)
     prev = store.kpis(site["id"], days, offset=1)
     return JSONResponse(
         {"site": request.query_params.get("site"), "period_days": days,
-         "stats": s, "previous_period": prev}
+         "stats": _en_stats(s), "previous_period": prev}
     )
 
 
 def timeseries(request):
     key = _auth(request)
     if not key:
-        return _err("ugyldig eller manglende API-nøkkel", 401)
+        return _err(i18n.T("api.bad_key"), 401)
     site, days, err = _site_and_days(request, key)
     if err:
         return err
@@ -181,36 +194,40 @@ def timeseries(request):
 def breakdown(request):
     key = _auth(request)
     if not key:
-        return _err("ugyldig eller manglende API-nøkkel", 401)
+        return _err(i18n.T("api.bad_key"), 401)
     site, days, err = _site_and_days(request, key)
     if err:
         return err
     prop = request.query_params.get("prop", "pages")
     if prop not in store._API_DIMS:
-        return _err(f"prop må være en av: {', '.join(store._API_DIMS)}", 400)
+        return _err(i18n.T("api.prop", values=", ".join(store._API_DIMS)), 400)
     try:
         limit = min(1000, max(1, int(request.query_params.get("limit", "100"))))
     except ValueError:
-        return _err("limit må være et tall", 400)
+        return _err(i18n.T("api.limit"), 400)
     month, err = _month(request)
     if err:
         return err
+
+    def values(rows: list[dict]) -> list[dict]:
+        return rows if prop == "pages" else _en(rows, "value")  # a path is the customer's own
+
     if month:
         return JSONResponse(
             {"site": request.query_params.get("site"), "month": month, "prop": prop,
-             "breakdown": store.api_breakdown(site["id"], 0, prop, limit,
-                                              window=store.month_window(month))}
+             "breakdown": values(store.api_breakdown(site["id"], 0, prop, limit,
+                                                     window=store.month_window(month)))}
         )
     return JSONResponse(
         {"site": request.query_params.get("site"), "period_days": days, "prop": prop,
-         "breakdown": store.api_breakdown(site["id"], days, prop, limit)}
+         "breakdown": values(store.api_breakdown(site["id"], days, prop, limit))}
     )
 
 
 def goals(request):
     key = _auth(request)
     if not key:
-        return _err("ugyldig eller manglende API-nøkkel", 401)
+        return _err(i18n.T("api.bad_key"), 401)
     site, days, err = _site_and_days(request, key)
     if err:
         return err
@@ -224,7 +241,7 @@ def events(request):
     """Egendefinerte hendelser (alt som ikke er pageview)."""
     key = _auth(request)
     if not key:
-        return _err("ugyldig eller manglende API-nøkkel", 401)
+        return _err(i18n.T("api.bad_key"), 401)
     site, days, err = _site_and_days(request, key)
     if err:
         return err
@@ -245,22 +262,22 @@ def ecommerce(request):
     betalingsmåte = slug butikken selv sendte i purchase-kallet ('ukjent' når utelatt)."""
     key = _auth(request)
     if not key:
-        return _err("ugyldig eller manglende API-nøkkel", 401)
+        return _err(i18n.T("api.bad_key"), 401)
     site, days, err = _site_and_days(request, key)
     if err:
         return err
     try:
         limit = min(1000, max(1, int(request.query_params.get("limit", "100"))))
     except ValueError:
-        return _err("limit må være et tall", 400)
+        return _err(i18n.T("api.limit"), 400)
     ec = store.ecommerce_stats(site["id"], days)
     dom = ec["by_currency"][0]["currency"] if ec["by_currency"] else "NOK"
     return JSONResponse(
         {"site": request.query_params.get("site"), "period_days": days,
          "orders": ec["orders"], "revenue": ec["by_currency"], "currency": dom,
          "products": store.top_products(site["id"], days, dom, limit),
-         "sources": store.revenue_by_source(site["id"], days, dom, limit),
-         "payment_methods": store.revenue_by_payment(site["id"], days, dom, limit)}
+         "sources": _en(store.revenue_by_source(site["id"], days, dom, limit), "src"),
+         "payment_methods": _en(store.revenue_by_payment(site["id"], days, dom, limit), "method")}
     )
 
 
@@ -268,7 +285,7 @@ def anchors(request):
     """Dags-aggregater m/ sha256 + ev. BSV-txid — bevis på at tallene ikke er etterjustert."""
     key = _auth(request)
     if not key:
-        return _err("ugyldig eller manglende API-nøkkel", 401)
+        return _err(i18n.T("api.bad_key"), 401)
     site, _, err = _site_and_days(request, key)
     if err:
         return err
@@ -280,14 +297,6 @@ def anchors(request):
     return JSONResponse({"site": request.query_params.get("site"), "anchors": out})
 
 
-# Shown to API users (Norwegian, like the other API messages): the tracker is JavaScript,
-# and most AI crawlers do not run it.
-BOTS_NOTE = (
-    "Roboter telles bare når de kjører JavaScript. De fleste KI-crawlere gjør ikke det, "
-    "så tallene er et minimum, ikke en fasit."
-)
-
-
 def bots(request):
     """Robots, AI crawlers and AI agents, counted apart from people (bot_daily).
 
@@ -296,23 +305,24 @@ def bots(request):
     or generic token); ai_paths = the masked paths AI crawlers fetched."""
     key = _auth(request)
     if not key:
-        return _err("ugyldig eller manglende API-nøkkel", 401)
+        return _err(i18n.T("api.bad_key"), 401)
     site, days, err = _site_and_days(request, key)
     if err:
         return err
     try:
         limit = min(100, max(1, int(request.query_params.get("limit", "20"))))
     except ValueError:
-        return _err("limit må være et tall", 400)
+        return _err(i18n.T("api.limit"), 400)
     botcount.flush()
     b = store.bot_summary(site["id"], days, limit)
     return JSONResponse(
         {"site": request.query_params.get("site"), "period_days": days, "unit": "hits",
          "total": b["total"],
-         "classes": [{"class": c["class"], "label": BOT_CLASSES.get(c["class"], c["class"]),
+         "classes": [{"class": c["class"], "label": (BOT_CLASSES_EN if i18n.english() else BOT_CLASSES).get(c["class"], c["class"]),
                       "hits": c["n"]} for c in b["classes"]],
          "agents": [{"agent": a["agent"], "class": a["class"], "hits": a["n"]}
                     for a in b["agents"]],
          "ai_paths": [{"path": p["path"], "hits": p["n"]} for p in b["ai_paths"]],
-         "note": BOTS_NOTE}
+         # The tracker is JavaScript, and most AI crawlers do not run it.
+         "note": i18n.T("api.bots_note")}
     )

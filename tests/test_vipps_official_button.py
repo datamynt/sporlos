@@ -30,6 +30,8 @@ from tests.isolation import isolate_module  # noqa: E402
 BUTTON = Path(__file__).resolve().parent.parent / "static" / "vipps" / "vipps-betal-med-no.svg"
 # sha256 of the file as published by Vipps (static/vipps/README.md has the source).
 OFFICIAL_SHA256 = "d553aed7645c628fc5075e960921855e854ed23a413cc91c065bbab0b3765762"
+BUTTON_EN = BUTTON.with_name("vipps-pay-with-vipps-en.svg")
+OFFICIAL_SHA256_EN = "3b752c01ce008bcbfb8348f331029061691175886ab3394d99bf09cb69bd4684"
 
 
 def setUpModule():
@@ -62,6 +64,20 @@ class OfficialVippsButtonTest(unittest.TestCase):
         self.assertNotIn("background", m.group(0))
         self.assertIsNone(re.search(r"""(?:src|href)=["']https?://[^"']*(?:vippsmobilepay\.com|vipps\.no)""", r.text))
         self.assertEqual(c.get("/static/vipps/vipps-betal-med-no.svg").status_code, 200)
+
+    def test_trackless_uses_the_approved_english_button(self):
+        self.assertEqual(hashlib.sha256(BUTTON_EN.read_bytes()).hexdigest(), OFFICIAL_SHA256_EN)
+        _tid, uid = store.create_account("Vipps Ltd", "button@example.com", hash_password("password-123"))
+        store.set_email_verified(uid)
+        c = TestClient(main.app, base_url="https://trackless.digital")
+        c.post("/login", data={"email": "button@example.com", "password": "password-123"})
+        r = c.get("/betal?plan=vekst")
+        m = re.search(r'<a href="/billing/vipps/start\?plan=vekst"[^>]*>(.*?)</a>', r.text, re.S)
+        self.assertTrue(m, "Vipps link missing")
+        self.assertIn('src="/static/vipps/vipps-pay-with-vipps-en.svg"', m.group(1))
+        self.assertIn('width="250" height="44"', m.group(1))
+        self.assertIn('alt="Pay with Vipps"', m.group(1))
+        self.assertEqual(c.get("/static/vipps/vipps-pay-with-vipps-en.svg").status_code, 200)
 
 
 if __name__ == "__main__":

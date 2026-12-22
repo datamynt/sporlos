@@ -81,7 +81,7 @@ def parse_ua(ua: str) -> tuple[str, str, str]:
 # --- Non-human traffic: class + agent name -------------------------------------------
 # Robots get their own count (store.bot_daily), never a place in `events`. Every
 # non-human hit is put in ONE of these classes. This dict is the single place the set
-# is defined; the dashboard labels come from here too (the product UI is Norwegian).
+# is defined; the dashboard labels come from here too, in Norwegian and English.
 BOT_CLASSES: dict[str, str] = {
     "ai": "KI-crawlere og -assistenter",       # AI training/search crawlers + assistants fetching for a user
     "agent": "KI-agenter i nettleser",          # an AI agent driving a real browser (Web Bot Auth / webdriver)
@@ -96,6 +96,22 @@ BOT_CLASSES: dict[str, str] = {
 BOT_CLASS_SHORT: dict[str, str] = {
     "ai": "KI", "agent": "KI-agent", "search": "søk", "social": "forhåndsvisning",
     "monitor": "overvåking", "script": "skript", "datacenter": "datasenter", "other": "annet",
+}
+
+# The same labels on the English front (app/brand.py).
+BOT_CLASSES_EN: dict[str, str] = {
+    "ai": "AI crawlers and assistants",
+    "agent": "AI agents in a browser",
+    "search": "Search engines",
+    "social": "Link previews",
+    "monitor": "Monitoring and SEO tools",
+    "script": "Scripts and tools",
+    "datacenter": "Data centres",
+    "other": "Other robots",
+}
+BOT_CLASS_SHORT_EN: dict[str, str] = {
+    "ai": "AI", "agent": "AI agent", "search": "search", "social": "preview",
+    "monitor": "monitoring", "script": "script", "datacenter": "data centre", "other": "other",
 }
 
 # Known user agents → (canonical agent name, class). Case-insensitive substring match,

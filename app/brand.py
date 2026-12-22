@@ -6,10 +6,16 @@ trackless.digital → Trackless, English (the international site)
 The Host header picks the profile. A leading ``www.`` is ignored, and any other
 host (localhost, testserver, a self-hoster's own domain) falls back to Sporløs so
 existing installs and tests behave exactly as before.
+
+The middleware in app/main.py sets the brand of the current request here, so that
+helpers deep down (formatting, summary, mail texts) need no extra argument. Outside a
+request the current brand is Sporløs; background jobs set it from the account with ``use``.
 """
 
 from __future__ import annotations
 
+import contextlib
+from contextvars import ContextVar
 from dataclasses import dataclass
 
 
@@ -63,3 +69,32 @@ def host_brand(host: str | None) -> Brand:
 def brand_for(request) -> Brand:
     """The brand for a Starlette request (falls back to Sporløs)."""
     return host_brand(request.headers.get("host"))
+
+
+_CURRENT: ContextVar[Brand] = ContextVar("brand", default=SPORLOS)
+
+
+def current() -> Brand:
+    """The brand of the request (or background job) being handled."""
+    return _CURRENT.get()
+
+
+@contextlib.contextmanager
+def use(brand: Brand):
+    token = _CURRENT.set(brand)
+    try:
+        yield brand
+    finally:
+        _CURRENT.reset(token)
+
+
+def by_slug(slug: str | None) -> Brand:
+    """The brand stored on an account (tenants.brand). NULL means Sporløs."""
+    return TRACKLESS if slug == TRACKLESS.slug else SPORLOS
+
+
+def base_url(default: str) -> str:
+    """Public address for links in the current brand. `default` is the instance's own
+    (SPORLOS_DOMAIN) address, which only the Sporløs front uses."""
+    brand = current()
+    return default if brand is SPORLOS else f"https://{brand.domain}"
