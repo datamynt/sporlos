@@ -18,7 +18,7 @@ import os
 import smtplib
 import ssl
 from email.message import EmailMessage
-from email.utils import formataddr, parseaddr
+from email.utils import formataddr
 
 from app import brand as brands
 
@@ -30,12 +30,12 @@ def _from() -> str | None:
 
 
 def _sender() -> str | None:
-    """The From header. A mail in another brand than Sporløs carries that brand's name; the
-    address is still the configured one (MAIL_FROM)."""
+    """The From header. MAIL_FROM is the address of the Sporløs front. A mail in another brand
+    carries that brand's own name and address, so an answer reaches the right mailbox."""
     frm, brand = _from(), brands.current()
     if brand is brands.SPORLOS or not frm:
         return frm
-    return formataddr((brand.name, parseaddr(frm)[1]))
+    return formataddr((brand.name, brand.contact_email))
 
 
 def configured() -> bool:
