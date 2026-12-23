@@ -80,11 +80,15 @@ class WebhookSecretTest(unittest.TestCase):
         main.STRIPE_WEBHOOK_SECRET = "whsec_real"
         body = _event(self.tid)
         real_modify = main.stripe.Customer.modify
+        real_retrieve = main.stripe.Subscription.retrieve
         main.stripe.Customer.modify = staticmethod(lambda *a, **kw: None)  # no network
+        main.stripe.Subscription.retrieve = staticmethod(lambda sid, **kw: {
+            "id": sid, "customer": "cus_x", "status": "active", "metadata": {"plan": "pro"}})
         try:
             r = self.client.post("/webhooks/stripe", content=body, headers=_signed(body, "whsec_real"))
         finally:
             main.stripe.Customer.modify = real_modify
+            main.stripe.Subscription.retrieve = real_retrieve
         self.assertEqual(r.status_code, 200)
         self.assertEqual(store.get_tenant(self.tid)["plan"], "pro")
 

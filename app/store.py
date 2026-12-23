@@ -395,6 +395,7 @@ def init_db() -> None:
             cur.execute("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS cancelled_at TEXT")
             cur.execute("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS deletion_warned_at TEXT")
             cur.execute("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS brand TEXT")
+            cur.execute("ALTER TABLE tenants ADD COLUMN IF NOT EXISTS stripe_checkout_customer_id TEXT")
             # New tables (invites, ...) need no line here: the schema file above is all
             # CREATE ... IF NOT EXISTS and runs on every start, which creates them on an
             # existing database too. Same for _SQLITE_SCHEMA below.
@@ -435,6 +436,7 @@ def init_db() -> None:
                 "ALTER TABLE tenants ADD COLUMN cancelled_at TEXT",
                 "ALTER TABLE tenants ADD COLUMN deletion_warned_at TEXT",
                 "ALTER TABLE tenants ADD COLUMN brand TEXT",
+                "ALTER TABLE tenants ADD COLUMN stripe_checkout_customer_id TEXT",
                 # Etter kolonne-migreringene — samme grunn som i PG-grenen over.
                 "CREATE INDEX IF NOT EXISTS events_site_ecom ON events (site_id) "
                 "WHERE revenue_cents IS NOT NULL",
@@ -728,7 +730,8 @@ def set_invoice_billing(tenant_id: int, plan: str, details: dict, paid_through: 
     with _cursor() as cur:
         cur.execute(
             f"UPDATE tenants SET plan = {P}, invoice_details = {P}, invoice_paid_through = {P}, "
-            f"cancelled_at = NULL, deletion_warned_at = NULL WHERE id = {P}",
+            f"cancelled_at = NULL, deletion_warned_at = NULL, "
+            f"stripe_subscription_id = NULL, plan_ends_at = NULL WHERE id = {P}",
             (plan, json.dumps(details, ensure_ascii=False), paid_through, tenant_id),
         )
 
@@ -912,6 +915,7 @@ def get_tenant(tenant_id: int) -> dict | None:
     with _cursor() as cur:
         cur.execute(
             f"SELECT id, name, plan, trial_ends_at, stripe_customer_id, stripe_subscription_id, "
+            f"stripe_checkout_customer_id, "
             f"vipps_agreement_id, vipps_pending_plan, vipps_charged_through, "
             f"invoice_details, invoice_paid_through, plan_ends_at "
             f"FROM tenants WHERE id = {P}",
@@ -925,6 +929,27 @@ def set_stripe_customer(tenant_id: int, customer_id: str) -> None:
     """Link a Stripe customer before Checkout (the plan is set by the webhook)."""
     with _cursor() as cur:
         cur.execute(f"UPDATE tenants SET stripe_customer_id = {P} WHERE id = {P}", (customer_id, tenant_id))
+
+
+def set_checkout_customer(tenant_id: int, customer_id: str) -> None:
+    """A customer made for a payment page that is not paid yet (see app/sales.py)."""
+    with _cursor() as cur:
+        cur.execute(
+            f"UPDATE tenants SET stripe_checkout_customer_id = {P} WHERE id = {P}", (customer_id, tenant_id))
+
+
+def complete_card_sale(tenant_id: int, plan: str, customer_id: str, sub_id: str, ends: str | None) -> None:
+    """A card subscription runs: from now on it is the only thing this account pays with."""
+    ensure_retention_schema()
+    cancelled_sql, cancelled_args = _cancelled_at_sql(plan)
+    with _cursor() as cur:
+        cur.execute(
+            f"UPDATE tenants SET plan = {P}, {cancelled_sql}, stripe_customer_id = {P}, "
+            f"stripe_subscription_id = {P}, stripe_checkout_customer_id = NULL, plan_ends_at = {P}, "
+            f"vipps_agreement_id = NULL, vipps_pending_plan = NULL, vipps_charged_through = NULL "
+            f"WHERE id = {P}",
+            (plan, *cancelled_args, customer_id, sub_id, ends, tenant_id),
+        )
 
 
 def set_tenant_plan(
@@ -968,12 +993,14 @@ def set_vipps_pending(tenant_id: int, agreement_id: str, plan: str) -> None:
 
 
 def activate_vipps(tenant_id: int, plan: str, charged_through: str) -> None:
-    """Avtalen ble ACTIVE — sett plan og neste forfallsdato (første mnd er trukket)."""
+    """Avtalen ble ACTIVE — sett plan og neste forfallsdato (første mnd er trukket).
+    An ended card subscription is forgotten: Vipps is what the account pays with now."""
     ensure_retention_schema()
     with _cursor() as cur:
         cur.execute(
             f"UPDATE tenants SET plan = {P}, vipps_pending_plan = NULL, cancelled_at = NULL, "
-            f"deletion_warned_at = NULL, vipps_charged_through = {P} WHERE id = {P}",
+            f"deletion_warned_at = NULL, vipps_charged_through = {P}, "
+            f"stripe_subscription_id = NULL, plan_ends_at = NULL WHERE id = {P}",
             (plan, charged_through, tenant_id),
         )
 

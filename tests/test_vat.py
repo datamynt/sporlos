@@ -103,11 +103,19 @@ class DecisionTableTest(unittest.TestCase):
 
     def test_places_with_their_own_rules_are_refused_with_or_without_a_number(self):
         for c, code in (("ES", "35001"), ("ES", "E-38001"), ("ES", "51001"), ("ES", "52001"), ("DE", "27498"),
-                        ("DE", "D-78266"), ("IT", "23041"), ("IT", "22061"), ("IT", "47890"), ("GR", "63086"),
+                        ("DE", "D-78266"), ("IT", "23041"), ("IT", "22061"), ("IT", "47890"), ("NO", "9170"), ("NO", "9178"), ("NO", "8099"), ("GR", "63086"),
                         ("FI", "22100"), ("FR", "97400"), ("FR", "98000"), ("DK", "3900"), ("MC", "98000"),
                         ("AX", "22100"), ("RE", "97400"), ("IM", "IM1 1AA"), ("SJ", "9170")):
             for number in ("", "ESB12345678" if c == "ES" else ""):
                 self.check(c, code, number, FROM, YES, vat.REFUSED, reason="territory")
+
+    def test_campione_shares_its_old_postcode_with_other_towns(self):
+        for city, kind in (("Cabiate", vat.OSS), ("Figino Serenza", vat.OSS), ("", vat.OSS),
+                           ("Campione d'Italia", vat.REFUSED), ("CAMPIONE D’ITALIA", vat.REFUSED)):
+            self.assertEqual(vat.decide("IT", "22060", "", FROM, city=city).kind, kind, city)
+        with mock.patch.object(vat, "today", lambda: FROM):  # the form passes the city on
+            self.assertEqual(vat.Buyer("A", "Via 1", "22060", "Campione", "", "IT", "").assess().reason, "territory")
+        self.check("NO", "9180", "", FROM, None, vat.NORWAY, "25")  # Skjervøy, on the mainland
 
     def test_regions_with_their_own_rate_need_a_number(self):
         for c, code, number in (("PT", "9000-001", "PT123456789"), ("PT", "9500", "PT123456789"),

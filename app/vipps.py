@@ -196,7 +196,8 @@ def sweep() -> tuple[str, int]:
     for t in store.vipps_tenants():
         agid = t["vipps_agreement_id"]
         try:
-            status = get_agreement(agid).get("status", "")
+            agreement = get_agreement(agid)
+            status = agreement.get("status", "")
         except Exception as e:
             print(f"  tenant {t['id']}: klarte ikke hente avtale {agid}: {e}")
             failed += 1
@@ -206,6 +207,12 @@ def sweep() -> tuple[str, int]:
                 store.activate_vipps(
                     t["id"], t["vipps_pending_plan"], next_month(today).isoformat()
                 )
+                # The account belongs to the front it bought on last. The name in the agreement
+                # says which (see plan_name): nobody came back to tell us.
+                bought_on = str(agreement.get("productName") or "")
+                front = brands.TRACKLESS if bought_on.startswith(brands.TRACKLESS.name) else brands.SPORLOS
+                if brands.by_slug(store.tenant_brand(t["id"])) is not front:
+                    store.set_tenant_brand(t["id"], front.slug)
                 activated += 1
             elif status in ("STOPPED", "EXPIRED"):
                 store.clear_vipps(t["id"])  # aldri aktivert — plan røres ikke

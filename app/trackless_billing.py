@@ -9,19 +9,22 @@ or in the portal can change them afterwards:
   * ``tax_id_collection`` is left out. For an existing customer it needs
     ``customer_update[name]=auto``, which would let Checkout rename the customer.
   * the portal uses a configuration of our own, where only the e-mail address can be edited.
-  * Checkout pages that are still open are closed before the customer changes, so nobody can
-    pay on a page that was made for another country.
+  * Checkout pages that are still open are closed before the customer changes (app/sales.py),
+    so nobody can pay on a page that was made for another country.
 
 A Trackless customer in Stripe is marked with ``metadata.market``. A customer without the
 right mark (made on sporlos.no, or in the other currency) is never reused, because Stripe
 ties a customer to one currency and because the tax settings of the one do not fit the other.
 
-`stripe` is passed in by app/main.py, which owns the key and the mode.
+`stripe` is passed in by app/main.py, which owns the key and the mode. Whoever calls
+start_checkout or change_details holds the account's lock from app/sales.py: both take several
+calls to Stripe, and two at once would leave a mix of the two.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 
 from app import brand as brands
 from app import pricing, vat
@@ -37,8 +40,8 @@ class BillingError(Exception):
     """Stripe could not do it, or answered something we will not charge. Nothing is sold."""
 
 
-class AlreadySubscribed(BillingError):
-    """The customer has a subscription that is not over."""
+class RenewalNow(BillingError):
+    """The next invoice is being made, so the VAT details must stand still."""
 
 
 # Found once per process: price id, tax rate id and portal configuration id.
@@ -61,9 +64,10 @@ def plain(obj) -> dict:
     return obj.to_dict() if hasattr(obj, "to_dict") else {}
 
 
-def _all(listing) -> list[dict]:
-    rows = listing.auto_paging_iter() if hasattr(listing, "auto_paging_iter") else plain(listing).get("data")
-    return [plain(x) for x in rows or []]
+def rows(listing) -> list[dict]:
+    """Every object in a Stripe list, as dicts."""
+    found = listing.auto_paging_iter() if hasattr(listing, "auto_paging_iter") else plain(listing).get("data")
+    return [plain(x) for x in found or []]
 
 
 def market_of(customer) -> str:
@@ -77,7 +81,7 @@ def euro_prices(stripe) -> dict[str, dict]:
         return _prices
     plans = {key: plan for plan, key in pricing.EUR_LOOKUP_KEYS.items()}
     found = {}
-    for p in _all(stripe.Price.list(lookup_keys=list(plans), active=True, limit=10)):
+    for p in rows(stripe.Price.list(lookup_keys=list(plans), active=True, limit=10)):
         plan = plans.get(p.get("lookup_key"))
         each = p.get("recurring") or {}
         if plan and (p.get("currency"), p.get("unit_amount"), each.get("interval"), each.get("interval_count"),
@@ -113,7 +117,7 @@ def tax_rates(stripe, d: vat.Decision, norwegian_rate: str | None) -> list[str]:
         return []
     key = (d.country, str(d.rate))
     if key not in _tax_rates:
-        for r in _all(stripe.TaxRate.list(active=True, inclusive=False, limit=100)):
+        for r in rows(stripe.TaxRate.list(active=True, inclusive=False, limit=100)):
             if (r.get("metadata") or {}).get("use") == "trackless_oss" and r.get("country") == d.country \
                     and float(r.get("percentage") or 0) == float(d.rate):
                 _tax_rates[key] = r["id"]
@@ -164,7 +168,7 @@ def _update_customer(stripe, cust: str, d: vat.Decision, *steps) -> None:
     """Runs `steps` with exactly the right VAT number on the customer afterwards. The new
     number goes in first (if Stripe refuses it, nothing has changed) and old ones out last."""
     want = _tax_id(d)
-    old = _all(stripe.Customer.list_tax_ids(cust, limit=100))
+    old = rows(stripe.Customer.list_tax_ids(cust, limit=100))
     if want and want not in [(t.get("type"), t.get("value")) for t in old]:
         stripe.Customer.create_tax_id(cust, type=want[0], value=want[1])
     for step in steps:
@@ -174,35 +178,39 @@ def _update_customer(stripe, cust: str, d: vat.Decision, *steps) -> None:
             stripe.Customer.delete_tax_id(cust, t["id"])
 
 
-def _close_open_pages(stripe, cust: str) -> None:
-    for s in _all(stripe.checkout.Session.list(customer=cust, status="open", limit=100)):
-        stripe.checkout.Session.expire(s["id"])
-
-
-def _customer(stripe, stored: str | None, buyer: vat.Buyer, d: vat.Decision, *, market: str, tid: int,
+def _customer(stripe, old: str | None, buyer: vat.Buyer, d: vat.Decision, *, market: str, tid: int,
               email: str | None, footer: str) -> str:
     fields = _customer_fields(buyer, d, market, tid, footer)
-    if stored:
-        old = plain(stripe.Customer.retrieve(stored))
-        if not old.get("deleted"):
-            for s in _all(stripe.Subscription.list(customer=stored, status="all", limit=100)):
-                if s.get("status") not in ("canceled", "incomplete", "incomplete_expired"):
-                    raise AlreadySubscribed(s.get("status"))
-            _close_open_pages(stripe, stored)
-            if market_of(old) == market:
-                _update_customer(stripe, stored, d, lambda: stripe.Customer.modify(stored, **fields))
-                return stored
+    if old:
+        _no_draft(stripe, old)
+        _update_customer(stripe, old, d, lambda: stripe.Customer.modify(old, **fields))
+        return old
     cust = plain(stripe.Customer.create(email=email, **_filled(fields)))["id"]
     _update_customer(stripe, cust, d)
     return cust
 
 
+def _no_draft(stripe, cust: str) -> None:
+    """Stripe makes a renewal invoice as a draft about an hour before it is final. The draft has
+    its tax rates already but takes name, address and `tax_exempt` from the customer when it
+    becomes final, so a change in that hour gives an invoice with the VAT of one country and the
+    address of another."""
+    if rows(stripe.Invoice.list(customer=cust, status="draft", limit=1)):
+        raise RenewalNow("draft invoice")
+
+
+def period_end(sub: dict) -> int | None:
+    """When the paid period is over. It sits on the item in newer API versions."""
+    items = (sub.get("items") or {}).get("data") or [{}]
+    return sub.get("current_period_end") or items[0].get("current_period_end")
+
+
 # ── buying ────────────────────────────────────────────────────────────────────
-def start_checkout(stripe, *, plan: str, buyer: vat.Buyer, decision: vat.Decision, tid: int,
-                   stored_customer: str | None, email: str | None, footer: str, base: str,
-                   nok_prices: dict[str, str | None], norwegian_rate: str | None,
-                   save_customer) -> str:
-    """The address of a Checkout page that charges what the buyer was shown, or BillingError."""
+def start_checkout(stripe, way, *, plan: str, buyer: vat.Buyer, decision: vat.Decision, tid: int,
+                   email: str | None, footer: str, base: str, nok_prices: dict[str, str | None],
+                   norwegian_rate: str | None) -> str:
+    """The address of a Checkout page that charges what the buyer was shown, or BillingError.
+    `way` comes from sales.only_sale: nothing else runs, and no other page is open."""
     if not decision.ok:
         raise BillingError(decision.reason)
     norway = decision.kind == vat.NORWAY
@@ -213,9 +221,10 @@ def start_checkout(stripe, *, plan: str, buyer: vat.Buyer, decision: vat.Decisio
         if not price:
             raise BillingError("price")
         rates = tax_rates(stripe, decision, norwegian_rate)
-        cust = _customer(stripe, stored_customer, buyer, decision, market=market, tid=tid,
-                         email=email, footer=footer)
-        save_customer(cust)
+        old = way.customer(lambda m: m == market)
+        cust = _customer(stripe, old, buyer, decision, market=market, tid=tid, email=email, footer=footer)
+        if cust != old:
+            way.save(cust)
         about = _filled({**_record(decision, market, tid), "plan": plan})
         sub = {"metadata": about}
         if rates:
@@ -261,7 +270,7 @@ def read_details(stripe, sub_id: str) -> tuple[str, vat.Buyer]:
     try:
         sub = plain(stripe.Subscription.retrieve(sub_id))
         cust = plain(stripe.Customer.retrieve(sub["customer"]))
-        ids = _all(stripe.Customer.list_tax_ids(sub["customer"], limit=100))
+        ids = rows(stripe.Customer.list_tax_ids(sub["customer"], limit=100))
     except Exception as e:
         log.warning("stripe details: %s", type(e).__name__)
         raise BillingError(type(e).__name__) from e
@@ -279,31 +288,66 @@ def change_details(stripe, sub_id: str, buyer: vat.Buyer, d: vat.Decision, *, ti
     Both places that hold the VAT treatment are written every time: `tax_exempt` on the
     customer and `default_tax_rates` on the subscription (an empty string clears it). The
     order is chosen so that a failure half way never leaves an invoice without VAT that
-    should have it. Doing it again repairs it."""
+    should have it. It can leave one with too much, so a failure is tried once more at once.
+    Refused with RenewalNow while the next invoice is being made."""
     if not d.ok:
         raise BillingError(d.reason)
-    try:
-        sub = plain(stripe.Subscription.retrieve(sub_id))
-        market = NOK if sub.get("currency") == "nok" else EUR
-        if (market == NOK) != (d.kind == vat.NORWAY):
-            raise BillingError("currency")
-        cust = sub["customer"]
-        rates = tax_rates(stripe, d, norwegian_rate)
+    for last in (False, True):
+        try:
+            return _change(stripe, sub_id, buyer, d, tid, footer, norwegian_rate)
+        except BillingError:
+            raise
+        except Exception as e:
+            forget()
+            if last:
+                log.critical("stripe details: %s for %s, the VAT may be half changed: check the customer and "
+                             "the subscription before the next invoice", type(e).__name__, sub_id)
+                raise BillingError(type(e).__name__) from e
+            log.warning("stripe details: %s for %s, trying again", type(e).__name__, sub_id)
+            time.sleep(0.5)
 
-        def subscription():
-            stripe.Subscription.modify(sub_id, default_tax_rates=rates or "", proration_behavior="none",
-                                       metadata=_record(d, market, tid))
 
-        def customer():
-            stripe.Customer.modify(cust, **_customer_fields(buyer, d, market, tid, footer))
+_RENEWAL_MARGIN = 600  # seconds before the period ends: the draft may be made while we write
 
-        _update_customer(stripe, cust, d, *((subscription, customer) if rates else (customer, subscription)))
-    except BillingError:
-        raise
-    except Exception as e:
-        log.critical("stripe details: %s for %s, details may be half changed", type(e).__name__, sub_id)
-        forget()
-        raise BillingError(type(e).__name__) from e
+
+def _change(stripe, sub_id: str, buyer: vat.Buyer, d: vat.Decision, tid: int, footer: str,
+            norwegian_rate: str | None) -> None:
+    sub = plain(stripe.Subscription.retrieve(sub_id))
+    market = NOK if sub.get("currency") == "nok" else EUR
+    if (market == NOK) != (d.kind == vat.NORWAY):
+        raise BillingError("currency")
+    cust, ends = sub["customer"], period_end(sub)
+    if ends and ends - time.time() < _RENEWAL_MARGIN:
+        raise RenewalNow("period ends")
+    _no_draft(stripe, cust)
+    rates = tax_rates(stripe, d, norwegian_rate)
+
+    def subscription():
+        stripe.Subscription.modify(sub_id, default_tax_rates=rates or "", proration_behavior="none",
+                                   metadata=_record(d, market, tid))
+
+    def customer():
+        stripe.Customer.modify(cust, **_customer_fields(buyer, d, market, tid, footer))
+
+    _update_customer(stripe, cust, d, *((subscription, customer) if rates else (customer, subscription)))
+
+
+# ── where the buyer is ────────────────────────────────────────────────────────
+def note_location(stripe, sub: dict) -> tuple[str, str] | None:
+    """Evidence for the One Stop Shop: the billing country and the country of the card, kept on
+    the subscription in Stripe. Returns them, or None if they were noted before (Stripe sends
+    an event more than once). A payment method that has no country is noted as "unknown"."""
+    if (sub.get("metadata") or {}).get("sale_card_country"):
+        return None
+    cust = plain(stripe.Customer.retrieve(sub["customer"]))
+    method = sub.get("default_payment_method") or (cust.get("invoice_settings") or {}).get("default_payment_method")
+    if isinstance(method, str):
+        method = plain(stripe.PaymentMethod.retrieve(method))
+    method = method or {}
+    billing = (cust.get("address") or {}).get("country") or "unknown"
+    card = (method.get(method.get("type") or "") or {}).get("country") or "unknown"
+    stripe.Subscription.modify(sub["id"], metadata={"sale_billing_country": billing, "sale_card_country": card})
+    return billing, card
 
 
 # ── the customer portal ───────────────────────────────────────────────────────
@@ -321,13 +365,15 @@ def _portal_configuration(stripe, market: str, nok_prices: dict[str, str | None]
     products: dict[str, list[str]] = {}
     for p in prices:
         products.setdefault(p["product"], []).append(p["id"])
+    # A plan change is settled at once. With "create_prorations" the difference waits for the next
+    # invoice, and is still collected at the end from someone who has cancelled in the meantime.
     features = {
         "customer_update": {"enabled": True, "allowed_updates": ["email"]},
         "invoice_history": {"enabled": True},
         "payment_method_update": {"enabled": True},
         "subscription_cancel": {"enabled": True, "mode": "at_period_end"},
         "subscription_update": {
-            "enabled": True, "default_allowed_updates": ["price"], "proration_behavior": "create_prorations",
+            "enabled": True, "default_allowed_updates": ["price"], "proration_behavior": "always_invoice",
             "products": [{"product": k, "prices": v} for k, v in products.items()]},
     }
     # Stripe takes only one monthly price per product here. If the plans share a product, the
@@ -338,8 +384,8 @@ def _portal_configuration(stripe, market: str, nok_prices: dict[str, str | None]
         features["subscription_update"] = {"enabled": False}
     # Count "version" up when the settings here change: an old configuration is then left alone
     # and a new one made.
-    mark = {"use": market, "version": "1", "switch": str(switch), "prices": ",".join(ids)}
-    for c in _all(stripe.billing_portal.Configuration.list(active=True, limit=100)):
+    mark = {"use": market, "version": "2", "switch": str(switch), "prices": ",".join(ids)}
+    for c in rows(stripe.billing_portal.Configuration.list(active=True, limit=100)):
         if {k: (c.get("metadata") or {}).get(k) for k in mark} == mark:
             _portals[key] = c["id"]
             break

@@ -37,6 +37,7 @@ _CACHES = {
     "app.burst": ("_active", "_flagged"),
     "app.crawlers": ("_seen",),
     "app.vat": ("_vies_cache",),
+    "app.sales": ("_locks",),
     "app.trackless_billing": ("_prices", "_tax_rates", "_portals"),
 }
 

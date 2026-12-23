@@ -12,6 +12,8 @@ import json
 import os
 import re
 import tempfile
+import threading
+import time
 import unittest
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -24,7 +26,7 @@ os.environ.pop("DATABASE_URL", None)
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from app import brand, mailer, main, pricing, store, vat, vipps  # noqa: E402
+from app import brand, mailer, main, pricing, sales, store, vat, vipps  # noqa: E402
 from app import trackless_billing as tb  # noqa: E402
 from app.auth import hash_password  # noqa: E402
 from tests.isolation import isolate_module  # noqa: E402
@@ -47,6 +49,8 @@ class FakeStripe:
         self.customers, self.tax_ids, self.subs, self.sessions = {}, {}, {}, {}
         self.rates = {"txr_no": {"id": "txr_no", "percentage": 25.0, "country": "NO", "metadata": {}}}
         self.portal_configs, self.portals, self.idempotency = {}, [], {}
+        self.drafts = []        # customers with a renewal invoice in the making
+        self.card_country = {}  # customer -> country of the card, when it is not the billing country
         self.prices = {f"price_eur_{p}": {
             "id": f"price_eur_{p}", "lookup_key": f"trackless_{p}_eur_month", "currency": "eur",
             "unit_amount": c, "recurring": {"interval": "month", "interval_count": 1},
@@ -76,17 +80,19 @@ class FakeStripe:
                            retrieve=lambda c: s.customers.get(c) or {"id": c, "deleted": True},
                            list_tax_ids=lambda c, limit: {"data": list(s.tax_ids.get(c, []))},
                            create_tax_id=s._new_tax_id, delete_tax_id=s._drop_tax_id)
-        self.Subscription = ns("Subscription", retrieve=lambda i: s.subs[i], modify=s._modify_sub, list=lambda **kw: {
+        self.Subscription = ns("Subscription", retrieve=lambda i, **kw: s.subs[i], modify=s._modify_sub, list=lambda **kw: {
             "data": [x for x in s.subs.values() if x["customer"] == kw["customer"]]})
         self.checkout = type("checkout", (), {"Session": ns(
             "Session", create=s._new_session, retrieve=lambda i: s.sessions[i],
-            expire=lambda i: s.sessions[i].update(status="expired"),
+            expire=s._expire,
             list=lambda **kw: {"data": [x for x in s.sessions.values()
                                         if x["customer"] == kw["customer"] and x["status"] == kw["status"]]})})
         self.billing_portal = type("billing_portal", (), {
             "Configuration": ns("Configuration", list=lambda **kw: {"data": list(s.portal_configs.values())},
                                 create=s._new_portal_config),
             "Session": ns("PortalSession", create=lambda **kw: s.portals.append(kw) or _Session(url="https://portal.test"))})
+        self.Invoice = ns("Invoice", list=lambda customer, status, limit: {
+            "data": [{"id": "in_1"}] if status == "draft" and customer in s.drafts else []})
         self.Webhook = ns("Webhook", construct_event=lambda *a: None)
 
     def _id(self, prefix):
@@ -115,7 +121,13 @@ class FakeStripe:
         self.tax_ids[c] = [t for t in self.tax_ids[c] if t["id"] != i]
 
     def _modify_sub(self, i, **kw):
-        self.subs[i].update(kw)
+        meta = {**(self.subs[i].get("metadata") or {}), **kw.pop("metadata", {})}
+        self.subs[i].update(kw, metadata={k: v for k, v in meta.items() if v != ""})
+
+    def _expire(self, i):
+        if self.sessions[i]["status"] != "open":
+            raise RuntimeError("only an open session can be expired")
+        self.sessions[i]["status"] = "expired"
 
     def _new_portal_config(self, **kw):
         c = {**kw, "id": self._id("bpc_")}
@@ -142,12 +154,16 @@ class FakeStripe:
         """The buyer pays: a subscription and the event that Stripe sends."""
         s = self.sessions[sid]
         assert s["status"] == "open", s["status"]
+        home = (self.customers[s["customer"]].get("address") or {}).get("country", "NO")
         sub = {"id": self._id("sub_"), "customer": s["customer"], "status": "active", "currency": s["currency"],
-               "items": {"data": [{"price": self.prices[s["line_items"][0]["price"]]}]},
+               "items": {"data": [{"price": self.prices[s["line_items"][0]["price"]],
+                                   "current_period_end": int(time.time()) + 30 * 86400}]},
+               "default_payment_method": {"type": "card", "card": {
+                   "country": self.card_country.get(s["customer"], home)}},
                **s["subscription_data"]}
         self.subs[sub["id"]] = sub
         s.update(status="complete", payment_status="paid", subscription=sub["id"])
-        return {k: s[k] for k in ("client_reference_id", "metadata", "customer", "subscription")}
+        return {k: s[k] for k in ("client_reference_id", "metadata", "customer", "subscription", "payment_status")}
 
     def next_invoice(self, sub_id):
         """(country, tax id, currency, net, VAT, reverse charge) of an invoice made now."""
@@ -160,6 +176,8 @@ class FakeStripe:
 
 
 VIES: dict[str, vat.ViesAnswer] = {}
+VIPPS: dict[str, str] = {}   # agreement -> status
+MAILS: list[tuple] = []
 TODAY = [date(2027, 1, 1)]
 _emails = itertools.count(1)
 
@@ -167,13 +185,23 @@ _emails = itertools.count(1)
 def setUpModule():
     isolate_module(_TMP_DB.name)
     store.init_db()
-    mailer.send = lambda *a: True
+    mailer.send = lambda *a: MAILS.append(a) or True
+    os.environ["SPORLOS_ADMIN_EMAIL"] = "admin@example.com"
+    vipps.get_agreement = lambda a: {"status": VIPPS[a], "productName": VIPPS.get(a + ":name", "")}
+    vipps.stop_agreement = lambda a: VIPPS.update({a: "STOPPED"})
+    vipps.create_agreement = _new_agreement
     main.STRIPE_PRICES = dict(NOK_PRICES)
     main.STRIPE_TAX_RATE = "txr_no"
     main.STRIPE_WEBHOOK_SECRET = "whsec_test"
     vat.check_vies = lambda number: VIES.get(number.text, vat.ViesAnswer(vat.NO_ANSWER))
     vat.today = lambda: TODAY[0]
     vipps.configured = lambda: True
+
+
+def _new_agreement(plan, base):
+    a = f"agr_{next(_ids)}"
+    VIPPS[a] = "PENDING"
+    return {"agreementId": a, "vippsConfirmationUrl": f"https://vipps.test/{a}"}
 
 
 def tearDownModule():
@@ -197,6 +225,8 @@ class _Base(unittest.TestCase):
         main._vat_checks.clear()
         TODAY[0] = date(2027, 1, 1)
         VIES.clear()
+        VIPPS.clear()
+        MAILS.clear()
         VIES[DE_ID] = vat.ViesAnswer(vat.CONFIRMED, "BEISPIEL GMBH")
         self.tid, self.c = self.account("trackless")
 
@@ -421,7 +451,8 @@ class WhatStripeIsToldTest(_Base):
         self.assertIn("You already have a plan", self.review())
         store.set_tenant_plan(self.tid, "trial")  # paid, but the webhook has not arrived
         r = self.c.post("/betal/company", data={**self.fields(self.review()), "step": "pay"})
-        self.assertIn("You already have a subscription", r.text)
+        self.assertIn("You already have a plan", r.text)
+        self.assertEqual(store.get_tenant(self.tid)["plan"], "liten")  # Stripe was asked, so we know now
         self.assertEqual(len(self.s.sessions), 1)
 
 
@@ -470,6 +501,7 @@ class NorwayOnTracklessTest(_Base):
 
     def test_an_abandoned_vipps_agreement_does_not_block_the_card(self):
         self.norway()
+        VIPPS["agr_1"] = "PENDING"
         store.set_vipps_pending(self.tid, "agr_1", "liten")
         self.assertIn("/billing/checkout?plan=liten", self.c.get("/betal?plan=liten").text)
 
@@ -570,8 +602,18 @@ class AfterThePurchaseTest(_Base):
         self.assertEqual(f["customer_update"]["allowed_updates"], ["email"])
         self.assertTrue(f["subscription_cancel"]["enabled"])
         self.assertIn("https://trackless.digital/", config["business_profile"]["terms_of_service_url"])
+        self.assertEqual(f["subscription_update"]["proration_behavior"], "always_invoice")
         self.assertEqual(sorted(p for x in f["subscription_update"]["products"] for p in x["prices"]),
                          ["price_eur_liten", "price_eur_pro", "price_eur_vekst"])
+
+    def test_a_portal_with_the_old_settings_is_not_used_again(self):
+        self.subscribe()
+        self.c.get("/billing/portal")
+        [old] = self.s.portal_configs.values()
+        old["metadata"] = {**old["metadata"], "version": "1"}
+        tb.forget()
+        self.c.get("/billing/portal")
+        self.assertNotEqual(self.s.portals[-1]["configuration"], old["id"])
 
     def test_plans_on_one_product_still_open_the_portal(self):
         self.subscribe()
@@ -588,6 +630,424 @@ class AfterThePurchaseTest(_Base):
         r = self.c.get("/billing/portal")
         self.assertEqual((r.status_code, self.s.portals), (503, []))
         self.assertIn("If you want to cancel", r.text)
+
+
+class _BothFronts(_Base):
+    """One account, logged in on both fronts."""
+
+    def setUp(self):
+        super().setUp()
+        self.no = self.other_front("https://sporlos.no")
+
+    def other_front(self, base):
+        c = TestClient(main.app, base_url=base, follow_redirects=False)
+        c.post("/login", data={"email": store.tenant_emails(self.tid)[0], "password": "password-123"})
+        return c
+
+    def tenant(self):
+        return store.get_tenant(self.tid)
+
+    def session(self, r):
+        self.assertIn("pay.test", r.headers.get("location", ""), r.text[:200])
+        return self.s.sessions[r.headers["location"].rsplit("/", 1)[1]]
+
+    def norwegian(self):
+        r = self.c.post("/betal/company", data={**buyer(**NO), "step": "review"})
+        self.assertIn(r.status_code, (200, 303))
+
+    # the ways to start a sale
+    def euro_card(self, **over):
+        html = self.c.post("/betal/company", data={**buyer(**over), "step": "review"}).text
+        if "<form method=post action=\"/betal/" not in html:
+            return None
+        return self.c.post("/betal/company", data={**self.fields(html), "step": "pay"})
+
+    def krone_card(self):
+        self.norwegian()
+        return self.c.get("/billing/checkout?plan=liten")
+
+    def krone_vipps(self):
+        self.norwegian()
+        return self.c.get("/billing/vipps/start?plan=liten")
+
+    def sporlos_card(self):
+        return self.no.get("/billing/checkout?plan=liten")
+
+    def sporlos_vipps(self):
+        return self.no.get("/billing/vipps/start?plan=liten")
+
+    def invoice(self, c=None):
+        return (c or self.no).post("/betal/faktura", data={
+            "plan": "liten", "company": "Fjord AS", "org_nr": "936017207", "address": "Gata 1", "postal": "0461 Oslo",
+            "invoice_email": f"faktura{next(_emails)}@example.no"})  # one address may only order a few times
+
+    STARTS = ("euro_card", "krone_card", "krone_vipps", "sporlos_card", "sporlos_vipps", "invoice")
+
+    def can_be_charged(self):
+        """Everything that takes money now, or that the buyer could still pay or approve."""
+        t = self.tenant()
+        return ([x["id"] for x in self.s.subs.values() if x["status"] == "active"]
+                + [x["id"] for x in self.s.sessions.values() if x["status"] == "open"]
+                + [a for a, status in VIPPS.items() if status in ("PENDING", "ACTIVE")]
+                + (["invoice"] if t["invoice_details"] and t["plan"] == "liten" else []))
+
+
+class OneSaleTest(_BothFronts):
+    """Whatever is started first and whatever comes after, at most one thing can be charged."""
+
+    def open_page(self, start):
+        return self.session(getattr(self, start)())
+
+    def paid_webhook_late(self, start):
+        return self.s.pay(self.open_page(start)["id"])
+
+    def vipps_approved_not_returned(self):
+        self.sporlos_vipps()
+        VIPPS[self.tenant()["vipps_agreement_id"]] = "ACTIVE"
+
+    BEFORE = {
+        "euro page open": lambda s: s.open_page("euro_card"),
+        "krone page open": lambda s: s.open_page("krone_card"),
+        "sporlos page open": lambda s: s.open_page("sporlos_card"),
+        "euro paid, webhook late": lambda s: s.paid_webhook_late("euro_card"),
+        "krone paid, webhook late": lambda s: s.paid_webhook_late("krone_card"),
+        "sporlos paid, webhook late": lambda s: s.paid_webhook_late("sporlos_card"),
+        "vipps waiting": lambda s: s.sporlos_vipps(),
+        "vipps approved, not returned": lambda s: s.vipps_approved_not_returned(),
+        "euro and krone pages were open": lambda s: (s.open_page("euro_card"), s.open_page("sporlos_card")),
+    }
+
+    def test_every_pair(self):
+        for name, before in self.BEFORE.items():
+            for start in self.STARTS:
+                with self.subTest(before=name, then=start):
+                    self.setUp()
+                    first = before(self)
+                    getattr(self, start)()
+                    left = self.can_be_charged()
+                    self.assertEqual(len(left), 1, left)
+                    if name.endswith("open"):  # nothing stands in the way, so the new one wins
+                        self.assertNotIn(first["id"] if isinstance(first, dict) else "-", left)
+
+    def test_vipps_that_cannot_be_stopped_blocks_the_others_until_it_is_over(self):
+        def refuses(a):
+            raise RuntimeError("409")
+        real, vipps.stop_agreement = vipps.stop_agreement, refuses
+        self.addCleanup(setattr, vipps, "stop_agreement", real)
+        self.sporlos_vipps()
+        [agreement] = VIPPS
+        self.assertEqual(self.sporlos_card().headers["location"], "/app?vipps=venter")
+        self.assertIn("A Vipps payment is waiting", self.euro_card().text)
+        self.assertEqual(self.s.sessions, {})
+        VIPPS[agreement] = "EXPIRED"
+        self.session(self.sporlos_card())
+        self.assertIsNone(self.tenant()["vipps_agreement_id"])
+
+    def test_approved_vipps_is_finished_instead(self):
+        self.vipps_approved_not_returned()
+        self.assertEqual(self.sporlos_card().headers["location"], "/billing/vipps/retur")
+
+    def test_nothing_is_sold_when_stripe_or_vipps_cannot_be_asked(self):
+        for broken in ("Customer.retrieve", "Session.list", "Session.expire", "Subscription.list"):
+            for start in self.STARTS:
+                with self.subTest(broken=broken, then=start):
+                    self.setUp()
+                    self.open_page("euro_card")
+                    self.s.fail.add(broken)
+                    r = getattr(self, start)()
+                    self.assertNotIn("pay.test", r.headers.get("location", ""))
+                    self.assertEqual((len(self.s.sessions), VIPPS, self.tenant()["plan"]), (1, {}, "trial"))
+        self.setUp()
+        self.sporlos_vipps()
+        VIPPS.clear()  # asking raises
+        self.assertEqual(self.sporlos_card().headers["location"], "/app")
+        self.assertEqual(self.s.sessions, {})
+
+    def test_a_late_webhook_is_made_up_for(self):
+        paid = self.paid_webhook_late("euro_card")
+        self.assertEqual(self.sporlos_card().headers["location"], "/app")
+        t = self.tenant()
+        self.assertEqual((t["plan"], t["stripe_subscription_id"]), ("liten", paid["subscription"]))
+
+    def test_two_that_run_anyway_are_reported_and_the_first_is_kept(self):
+        first = self.subscribe()
+        cust = self.s._new_customer(metadata={"market": tb.EUR}, address={"country": "US"}, tax_exempt="none")["id"]
+        self.s.subs["sub_2"] = {**self.s.subs[first], "id": "sub_2", "customer": cust}
+        with self.assertLogs("sporlos", "CRITICAL"):
+            self.hook("checkout.session.completed", {"client_reference_id": str(self.tid), "customer": cust,
+                                                     "subscription": "sub_2", "payment_status": "paid"})
+        self.assertEqual(self.tenant()["stripe_subscription_id"], first)
+        self.assertIn("To abonnementer", MAILS[-1][1])
+
+
+class TwoTabsTest(_BothFronts):
+    """A second request comes in while the first is in the middle of its calls to Stripe."""
+
+    def both(self, namespace, name, first, second):
+        """Run `first`, and start `second` when `first` makes the call `name`."""
+        real, started = getattr(namespace, name), []
+
+        def call(*a, **kw):
+            if not started:
+                started.append(threading.Thread(target=second))
+                started[0].start()
+                time.sleep(0.3)  # without the lock, the second one runs through here
+            return real(*a, **kw)
+        setattr(namespace, name, staticmethod(call))
+        first()
+        started[0].join(10)
+
+    def pay_post(self, c, path, **over):
+        data = {**self.fields(self.review(path, **over)), "step": "pay"}
+        return lambda: c.post(path, data=data)
+
+    def test_buying(self):
+        for existing in (False, True):
+            with self.subTest(existing_customer=existing):
+                self.setUp()
+                if existing:
+                    self.buy(**US)
+                reverse = self.pay_post(self.c, "/betal/company", vat_id=DE_ID)
+                plain = self.pay_post(self.other_front("https://trackless.digital"), "/betal/company")
+                self.both(self.s.checkout.Session if existing else self.s.Customer, "create", reverse, plain)
+                [left] = [x for x in self.s.sessions.values() if x["status"] == "open"]
+                self.hook("checkout.session.completed", self.s.pay(left["id"]))
+                self.assertEqual(self.s.next_invoice(left["subscription"]), ("DE", [], "eur", 900, 171, False))
+
+    def test_changing_details(self):
+        sub = self.subscribe()
+        reverse = self.pay_post(self.c, "/betal/details", vat_id=DE_ID)
+        french = self.pay_post(self.other_front("https://trackless.digital"), "/betal/details", country="FR",
+                               postcode="75001", city="Paris")
+        self.both(self.s.Subscription, "modify", reverse, french)
+        self.assertEqual(self.s.next_invoice(sub), ("FR", [], "eur", 900, 180, False))
+
+    def test_a_lock_that_never_comes_free_stops_the_sale(self):
+        real, sales.LOCK_WAIT = sales.LOCK_WAIT, 0.05
+        self.addCleanup(setattr, sales, "LOCK_WAIT", real)
+        with sales.lock(self.tid):
+            r = self.euro_card()
+        self.assertEqual((r.status_code, self.s.sessions), (503, {}))
+        self.session(self.euro_card())  # free again
+
+
+class RenewalTest(_BothFronts):
+    def test_details_stand_still_while_the_next_invoice_is_made(self):
+        sub = self.subscribe(vat_id=DE_ID)
+        before = self.s.next_invoice(sub)
+        data = {**self.fields(self.review("/betal/details", country="FR", postcode="75001")), "step": "pay"}
+        self.s.drafts.append(self.s.subs[sub]["customer"])
+        r = self.c.post("/betal/details", data=data)
+        self.assertEqual(r.status_code, 409)
+        self.assertIn("Try again in an hour", r.text)
+        self.assertEqual(self.s.next_invoice(sub), before)
+        self.s.drafts.clear()
+        self.s.subs[sub]["items"]["data"][0]["current_period_end"] = int(time.time()) + 60  # the draft is a minute away
+        self.assertEqual(self.c.post("/betal/details", data=data).status_code, 409)
+        self.s.subs[sub]["items"]["data"][0]["current_period_end"] = int(time.time()) + 86400
+        self.assertIn("The details are saved", self.c.post("/betal/details", data=data).text)
+
+    def test_one_failure_is_tried_again(self):
+        sub = self.subscribe()
+        real, calls = self.s.Subscription.modify, []
+
+        def once(*a, **kw):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("timeout")
+            return real(*a, **kw)
+        self.s.Subscription.modify = staticmethod(once)
+        data = {**self.fields(self.review("/betal/details", **US)), "step": "pay"}
+        self.assertIn("The details are saved", self.c.post("/betal/details", data=data).text)
+        self.assertEqual(self.s.next_invoice(sub), ("US", [], "eur", 900, 0, False))
+        self.s.fail.add("Subscription.modify")
+        data = {**self.fields(self.review("/betal/details")), "step": "pay"}
+        with self.assertLogs("sporlos", "CRITICAL"):
+            self.assertEqual(self.c.post("/betal/details", data=data).status_code, 503)
+
+
+class CustomerTest(_BothFronts):
+    def test_a_reverse_charge_customer_never_pays_in_kroner(self):
+        euro = self.buy(vat_id=DE_ID)
+        self.s.fail.add("Customer.modify")
+        s = self.session(self.sporlos_card())
+        self.assertNotEqual(s["customer"], euro["customer"])
+        self.assertEqual((s["currency"], s["amount_total"]), ("nok", 12375))
+
+    def test_a_footer_that_fails_does_not_stop_a_sale_on_sporlos(self):
+        first = self.session(self.sporlos_card())
+        self.s.fail.add("Customer.modify")
+        self.assertEqual(self.session(self.sporlos_card())["customer"], first["customer"])
+
+    def test_looking_at_a_euro_page_does_not_replace_the_old_customer(self):
+        self.hook("checkout.session.completed", self.s.pay(self.session(self.sporlos_card())["id"]))
+        old = self.tenant()["stripe_customer_id"]
+        sub = self.s.subs[self.tenant()["stripe_subscription_id"]]
+        sub["status"] = "canceled"
+        self.hook("customer.subscription.deleted", sub)
+        euro = self.session(self.euro_card())
+        self.assertEqual(self.tenant()["stripe_customer_id"], old)
+        self.no.get("/billing/portal")
+        self.assertEqual(self.s.portals[-1]["customer"], old)
+        self.assertEqual(self.session(self.sporlos_card())["customer"], old)
+        self.assertEqual(self.session(self.euro_card())["customer"], euro["customer"])  # and it is remembered
+        paid = [x for x in self.s.sessions.values() if x["status"] == "open"][0]
+        self.hook("checkout.session.completed", self.s.pay(paid["id"]))
+        t = self.tenant()
+        self.assertEqual((t["stripe_customer_id"], t["stripe_checkout_customer_id"]), (euro["customer"], None))
+
+    def test_the_account_follows_the_latest_purchase(self):
+        def end():
+            sub = self.s.subs[self.tenant()["stripe_subscription_id"]]
+            sub["status"] = "canceled"
+            self.hook("customer.subscription.deleted", sub)
+        front = lambda: brand.by_slug(store.tenant_brand(self.tid)).slug  # noqa: E731
+        for start, want in (("sporlos_card", "sporlos"), ("euro_card", "trackless"), ("sporlos_card", "sporlos"),
+                            ("krone_card", "trackless")):
+            self.hook("checkout.session.completed", self.s.pay(self.session(getattr(self, start)())["id"]))
+            self.assertEqual(front(), want, start)
+            end()
+        self.invoice()
+        self.assertEqual(front(), "sporlos")
+
+    def test_the_account_follows_a_vipps_purchase(self):
+        for start, c, want in (("krone_vipps", self.c, "trackless"), ("sporlos_vipps", self.no, "sporlos")):
+            getattr(self, start)()
+            agreement = self.tenant()["vipps_agreement_id"]
+            VIPPS[agreement] = "ACTIVE"
+            c.get("/billing/vipps/retur")
+            self.assertEqual(brand.by_slug(store.tenant_brand(self.tid)).slug, want)
+            store.clear_vipps(self.tid, new_plan="cancelled")
+            VIPPS[agreement] = "STOPPED"
+        self.krone_vipps()  # approved, and the browser never came back: the nightly job
+        agreement = self.tenant()["vipps_agreement_id"]
+        VIPPS.update({agreement: "ACTIVE", agreement + ":name": "Trackless Small"})
+        vipps.sweep()
+        self.assertEqual((self.tenant()["plan"], store.tenant_brand(self.tid)), ("liten", "trackless"))
+
+
+class WebhookTest(_BothFronts):
+    def test_no_plan_before_the_money_is_there(self):
+        s = self.buy()
+        event = {**self.s.pay(s["id"]), "payment_status": "unpaid"}
+        self.hook("checkout.session.completed", event)
+        self.assertEqual(self.tenant()["plan"], "trial")
+        self.hook("checkout.session.async_payment_failed", event)
+        self.assertEqual(self.tenant()["plan"], "trial")
+        self.hook("checkout.session.async_payment_succeeded", {**event, "payment_status": "paid"})
+        self.assertEqual(self.tenant()["plan"], "liten")
+
+    def test_a_repeated_event_changes_nothing(self):
+        for start in ("euro_card", "sporlos_card"):
+            with self.subTest(start=start):
+                self.setUp()
+                s = self.session(getattr(self, start)())
+                event = self.s.pay(s["id"])
+                self.hook("checkout.session.completed", event)
+                sub = self.s.subs[s["subscription"]]
+                pro = "price_eur_pro" if start == "euro_card" else "price_nok_pro"
+                sub["items"]["data"][0]["price"] = self.s.prices[pro]
+                self.hook("customer.subscription.updated", sub)
+                self.hook("checkout.session.completed", event)
+                self.assertEqual(self.tenant()["plan"], "pro")
+                sub["status"] = "canceled"
+                self.hook("customer.subscription.deleted", sub)
+                self.hook("checkout.session.completed", event)
+                self.assertEqual(self.tenant()["plan"], "cancelled")
+
+    def test_stripe_is_told_to_come_back_when_it_cannot_be_asked(self):
+        event = self.s.pay(self.buy()["id"])
+        self.s.fail.add("Subscription.retrieve")
+        body = json.dumps({"type": "checkout.session.completed", "data": {"object": event}})
+        post = lambda: TestClient(main.app).post("/webhooks/stripe", content=body,  # noqa: E731
+                                                 headers={"stripe-signature": "t"}).status_code
+        self.assertEqual((post(), self.tenant()["plan"]), (503, "trial"))
+        self.s.fail.clear()
+        self.assertEqual((post(), self.tenant()["plan"]), (200, "liten"))
+
+    def test_from_card_to_vipps(self):
+        for front, start in (("trackless", "euro_card"), ("sporlos", "sporlos_card")):
+            for stale in (False, True):  # stale: an account that changed before this was fixed
+                with self.subTest(front=front, stale=stale):
+                    self.setUp()
+                    self.hook("checkout.session.completed", self.s.pay(self.session(getattr(self, start)())["id"]))
+                    old = self.s.subs[self.tenant()["stripe_subscription_id"]]
+                    old["status"] = "canceled"
+                    self.hook("customer.subscription.deleted", old)
+                    self.sporlos_vipps()
+                    VIPPS[self.tenant()["vipps_agreement_id"]] = "ACTIVE"
+                    self.no.get("/billing/vipps/retur")
+                    if stale:
+                        store.set_tenant_plan(self.tid, "liten", sub_id=old["id"])
+                    html = self.no.get("/app").text
+                    self.assertIn("/billing/vipps/avslutt", html)
+                    self.assertNotIn('href="/billing/portal"', html)
+                    self.assertIn("You pay with Vipps", self.c.get("/betal?plan=pro").text)
+                    self.no.get("/app?fra=stripe")
+                    self.hook("customer.subscription.deleted", old)
+                    self.assertEqual(self.tenant()["plan"], "liten")
+
+    def test_a_page_that_was_only_opened_is_not_how_you_pay(self):
+        self.buy()
+        self.sporlos_vipps()
+        VIPPS[self.tenant()["vipps_agreement_id"]] = "ACTIVE"
+        self.no.get("/billing/vipps/retur")
+        self.assertIn("/billing/vipps/avslutt", self.no.get("/app").text)
+
+    def test_a_card_sale_ends_a_stopped_vipps_agreement(self):
+        self.sporlos_vipps()
+        agreement = self.tenant()["vipps_agreement_id"]
+        VIPPS[agreement] = "ACTIVE"
+        self.no.get("/billing/vipps/retur")
+        VIPPS[agreement] = "STOPPED"
+        store.set_vipps_charged_through(self.tid, date.today().isoformat())
+        self.hook("checkout.session.completed", self.s.pay(self.session(self.sporlos_card())["id"]))
+        vipps.sweep()  # used to cancel the plan the card had just paid
+        self.assertEqual(self.tenant()["plan"], "liten")
+
+
+class LocationTest(_BothFronts):
+    def sale(self, card=None):
+        s = self.buy()
+        if card is not None:
+            self.s.card_country[s["customer"]] = card
+        MAILS.clear()
+        event = self.s.pay(s["id"])
+        with self.assertLogs("sporlos") as logs:
+            main.log.warning("anchor")
+            self.hook("checkout.session.completed", event)
+            self.hook("checkout.session.completed", event)
+        self.assertEqual(self.tenant()["plan"], "liten")
+        meta = self.s.subs[s["subscription"]]["metadata"]
+        return (meta.get("sale_billing_country"), meta.get("sale_card_country")), " ".join(logs.output)
+
+    def test_both_countries_are_kept_in_stripe(self):
+        self.assertEqual(self.sale()[0], ("DE", "DE"))
+        self.assertEqual(MAILS, [])
+
+    def test_a_mismatch_is_mailed_once_and_blocks_nothing(self):
+        noted, logged = self.sale("FR")
+        self.assertEqual(noted, ("DE", "FR"))
+        [(to, subject, text)] = MAILS
+        self.assertEqual(to, "admin@example.com")
+        self.assertIn("oppgitt DE som land, men kortet er fra FR", text)
+        self.assertNotRegex(logged, r"\b(DE|FR)\b")
+
+    def test_a_payment_method_without_a_country(self):
+        self.assertEqual(self.sale("")[0], ("DE", "unknown"))
+        self.assertEqual(MAILS, [])
+
+    def test_failing_to_note_it_does_not_take_the_plan(self):
+        event = self.s.pay(self.buy()["id"])
+        self.s.fail.add("Subscription.modify")
+        with self.assertLogs("sporlos", "CRITICAL"):
+            self.hook("checkout.session.completed", event)
+        self.assertEqual(self.tenant()["plan"], "liten")
+
+    def test_not_for_kroner(self):
+        s = self.session(self.sporlos_card())
+        self.hook("checkout.session.completed", self.s.pay(s["id"]))
+        self.assertNotIn("sale_card_country", self.s.subs[s["subscription"]]["metadata"])
 
 
 class SporlosTest(_Base):
@@ -616,6 +1076,16 @@ class SporlosTest(_Base):
         self.c.get("/billing/portal")
         self.assertEqual(set(self.s.portals[-1]), {"customer", "locale", "return_url"})
         self.assertNotIn("/betal/details", self.c.get("/app").text)
+
+    def test_a_new_buyer_gives_the_same_two_calls_to_stripe_as_before(self):
+        calls = []
+        for ns, name in ((self.s.Customer, "Customer"), (self.s.Subscription, "Subscription"), (self.s.Invoice, "Invoice"),
+                         (self.s.checkout.Session, "Session"), (self.s.Price, "Price"), (self.s.TaxRate, "TaxRate")):
+            for fn in [k for k in vars(ns) if not k.startswith("_")]:
+                real = getattr(ns, fn)
+                setattr(ns, fn, staticmethod(lambda *a, _r=real, _n=f"{name}.{fn}", **kw: calls.append(_n) or _r(*a, **kw)))
+        self.assertEqual(self.c.get("/billing/checkout?plan=liten").status_code, 303)
+        self.assertEqual(calls, ["Customer.create", "Session.create"])
 
     def test_a_euro_customer_with_reverse_charge_still_pays_norwegian_vat_here(self):
         en = TestClient(main.app, base_url="https://trackless.digital", follow_redirects=False)

@@ -46,6 +46,10 @@ class _FakeStripe:
                     url = "https://checkout.stripe.test/s"
                 return S()
 
+            @staticmethod
+            def list(**kw):
+                return {"data": []}
+
     class Webhook:
         @staticmethod
         def construct_event(payload, sig, secret):
@@ -63,14 +67,22 @@ class _FakeStripe:
 
     class Subscription:
         @staticmethod
-        def retrieve(sid):
+        def retrieve(sid, **kw):
             class S:
                 @staticmethod
                 def to_dict():
                     return SUBS[sid]
             return S()
 
+        @staticmethod
+        def list(customer, **kw):
+            return {"data": [x for x in SUBS.values() if x.get("customer") == customer]}
+
     class Customer:
+        @staticmethod
+        def retrieve(cid):
+            return {"id": cid, "metadata": {}}
+
         @staticmethod
         def modify(cid, **kw):
             MODIFIED.append((cid, kw))
@@ -191,6 +203,9 @@ class StripeCheckoutTest(unittest.TestCase):
     def test_completed_sets_plan_and_invoice_footer(self):
         tid, uid, c = account("kjop@example.no")
         MODIFIED.clear()
+        # The event says which subscription. What it is now is read from Stripe.
+        SUBS["sub_1"] = {"id": "sub_1", "customer": "cus_kjop", "status": "active",
+                         "items": {"data": [{"price": {"id": "price_pro"}}]}}
         self._hook("checkout.session.completed", {
             "client_reference_id": str(tid), "metadata": {"plan": "pro"},
             "customer": "cus_kjop", "subscription": "sub_1"})

@@ -67,8 +67,12 @@ _OUTSIDE_VAT_AREA = {
     "FI": r"22\d{3}",                          # Aland
     "FR": r"97\d{3}|98\d{3}",                  # overseas, Monaco
     "GR": r"6308[67]",                         # Mount Athos
-    "IT": r"23030|23041|2206[01]|4789\d",      # Livigno, Campione d'Italia, San Marino
+    "IT": r"23030|23041|22061|4789\d",         # Livigno, Campione d'Italia, San Marino
+    "NO": r"917\d|8099",                       # Svalbard, Jan Mayen: outside the Norwegian VAT area
 }
+# Campione d'Italia shared 22060 with Cabiate, Cucciago and other towns before it got 22061, and
+# old registers still give it. For that postcode the city decides.
+_OUTSIDE_BY_CITY = {("IT", "22060"): "campione"}
 # Postcodes in the EU VAT area with a standard rate of their own. The reverse charge is the
 # same there, but without a VAT number the national rate would be wrong.
 _OWN_RATE = {
@@ -246,7 +250,7 @@ def _postcode(raw: str, country: str) -> str:
 
 # ── the decision ──────────────────────────────────────────────────────────────
 def decide(country: str, postcode: str, raw_vat_id: str, on: date,
-           vies: ViesAnswer | None = None) -> Decision:
+           vies: ViesAnswer | None = None, city: str = "") -> Decision:
     """The VAT on a sale to this buyer on this day.
 
     `vies` is the answer for an EU number. Without one, a number counts as not answered, so
@@ -263,7 +267,8 @@ def decide(country: str, postcode: str, raw_vat_id: str, on: date,
     code = _postcode(postcode, country)
     if country in _POSTCODES and not re.fullmatch(_POSTCODES[country], code):
         return no("postcode")
-    if re.fullmatch(_OUTSIDE_VAT_AREA.get(country, r"(?!)"), code):
+    outside = _OUTSIDE_BY_CITY.get((country, code))
+    if re.fullmatch(_OUTSIDE_VAT_AREA.get(country, r"(?!)"), code) or (outside and outside in city.lower()):
         return no("territory")
 
     typed = bool(re.sub(r"[\s.\-/]", "", raw_vat_id or ""))
@@ -301,14 +306,14 @@ def decide(country: str, postcode: str, raw_vat_id: str, on: date,
 
 
 def assess(country: str, postcode: str, raw_vat_id: str, on: date | None = None,
-           check: Callable[[VatId], ViesAnswer] | None = None) -> Decision:
+           check: Callable[[VatId], ViesAnswer] | None = None, city: str = "") -> Decision:
     """`decide`, with VIES asked only when its answer would settle the sale."""
     on = on or today()
-    d = decide(country, postcode, raw_vat_id, on)
+    d = decide(country, postcode, raw_vat_id, on, city=city)
     if d.reason != "vies_down":
         return d
     number = parse_vat_id(raw_vat_id, country)
-    return decide(country, postcode, raw_vat_id, on, (check or check_vies)(number))
+    return decide(country, postcode, raw_vat_id, on, (check or check_vies)(number), city)
 
 
 # ── VIES ──────────────────────────────────────────────────────────────────────
@@ -389,4 +394,4 @@ class Buyer:
         return not (self.company and self.address and self.city and self.country)
 
     def assess(self) -> Decision:
-        return assess(self.country, self.postcode, self.vat_id)
+        return assess(self.country, self.postcode, self.vat_id, city=self.city)
