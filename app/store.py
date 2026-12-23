@@ -3071,6 +3071,11 @@ def tenant_brand(tenant_id: int) -> str | None:
     return row["brand"] if row else None
 
 
+def set_tenant_brand(tenant_id: int, brand: str) -> None:
+    with _cursor() as cur:
+        cur.execute(f"UPDATE tenants SET brand = {P} WHERE id = {P}", (brand, tenant_id))
+
+
 def tenant_emails(tenant_id: int) -> list[str]:
     with _cursor() as cur:
         cur.execute(f"SELECT email FROM users WHERE tenant_id = {P} ORDER BY id", (tenant_id,))

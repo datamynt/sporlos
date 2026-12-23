@@ -122,9 +122,10 @@ class LandingBrandTest(unittest.TestCase):
         self.assertNotIn("sporlos.no/api/event", h)
 
     def test_english_prices_come_from_the_price_table(self):
-        for ore in (*pricing.PLAN_ORE.values(), pricing.BYRA_FROM_ORE):
-            self.assertIn(f"{landing.money(ore)}</b> NOK/month", self.en.text)
-            self.assertIn(f"{landing.money(pricing.incl(ore))} NOK incl. 25% VAT", self.en.text)
+        for cents in pricing.PLAN_EUR_CENTS.values():
+            self.assertIn(f"<b>{pricing.eur(cents)}</b>/month<small>excl. VAT</small>", self.en.text)
+        self.assertNotRegex(self.en.text, r"\d NOK")  # the krone price is only on the krone checkout
+        self.assertIn('"priceCurrency": "EUR", "lowPrice": "9", "highPrice": "49"', self.en.text)
         self.assertEqual(landing.money(12375), "123.75")
         self.assertEqual(landing.money(149000), "1,490")
 

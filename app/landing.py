@@ -71,17 +71,18 @@ def money(ore: int) -> str:
 
 
 def _plans(brand) -> str:
-    def row(name, ore, views, sites, href, cta, prefix=""):
-        return (f"<tr><th scope=row>{name}<td><b>{prefix}{money(ore)}</b> NOK/month"
-                f"<small>{prefix}{money(pricing.incl(ore))} NOK incl. 25% VAT</small>"
+    def row(name, cents, views, sites, href, cta):
+        # Agency has no list price in euro.
+        price = f"<b>{pricing.eur(cents)}</b>/month<small>excl. VAT</small>" if cents else "By agreement"
+        return (f"<tr><th scope=row>{name}<td>{price}"
                 f'<td>{views}<small>{sites}</small><td><a href="{href}" aria-label="{cta}: {name}">{cta}</a></tr>')
-    p = pricing.PLAN_ORE
+    p = pricing.PLAN_EUR_CENTS
     return (
         row("Small", p["liten"], "10,000 page views", "1 site", "/signup?plan=liten", "Try free")
         + row("Growth", p["vekst"], "100,000 page views", "10 sites", "/signup?plan=vekst", "Try free")
         + row("Pro", p["pro"], "1 million page views", "15 sites", "/signup?plan=pro", "Try free")
-        + row("Agency", pricing.BYRA_FROM_ORE, "By agreement", f"from {pricing.BYRA_FROM_SITES} sites",
-              f"mailto:{brand.contact_email}?subject=Agency%20plan", "Contact us", "from ")
+        + row("Agency", None, "Your volume", f"from {pricing.BYRA_FROM_SITES} sites",
+              f"mailto:{brand.contact_email}?subject=Agency%20plan", "Contact us")
     )
 
 
@@ -183,6 +184,7 @@ def main_html(brand) -> str:
 
 <section class=sec id=pricing style="padding-top:0"><div class=wrap><h2>Every plan has every feature</h2><p class=m style="margin-top:14px;max-width:42em">You pay for page views and number of sites. If you go over, we keep measuring and tell you. You never get a surprise bill.</p>
 <table class=pl>{_plans(brand)}</table>
+<p class=cap>For businesses and other organisations. Your country decides the VAT, and you see the total before you pay. Companies in Norway pay in NOK.</p>
 <p class=cap>Prefer to run it yourself? The whole service is <a href="https://github.com/datamynt/sporlos">open source</a> under AGPL, and free on your own server.</p></div></section>
 
 <section class="dark end"><div class=wrap><h2>See your visitors. Leave them alone.</h2><p>Built in Oslo and run on our own server there. Try it for 30 days without a card.</p><div class=go><a class=btn href="/signup">Try free for 30 days</a></div></div></section>

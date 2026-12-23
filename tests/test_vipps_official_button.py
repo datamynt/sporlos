@@ -71,6 +71,9 @@ class OfficialVippsButtonTest(unittest.TestCase):
         store.set_email_verified(uid)
         c = TestClient(main.app, base_url="https://trackless.digital")
         c.post("/login", data={"email": "button@example.com", "password": "password-123"})
+        # Vipps is for buyers in Norway, so the address comes first
+        c.post("/betal/company", data={"company": "Vipps Ltd", "address": "Gata 1", "postcode": "0461", "city": "Oslo",
+                                       "country": "NO", "plan": "vekst", "step": "review"})
         r = c.get("/betal?plan=vekst")
         m = re.search(r'<a href="/billing/vipps/start\?plan=vekst"[^>]*>(.*?)</a>', r.text, re.S)
         self.assertTrue(m, "Vipps link missing")

@@ -45,7 +45,8 @@ from starlette.responses import (
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from app import api, apidocs_en, assist, blogg, botcount, burst, dpa, icons, innlogg, insights, mailer, notify, pricing, store, summary, vipps
+from app import api, apidocs_en, assist, blogg, botcount, burst, checkout_en, dpa, icons, innlogg, insights, mailer, notify, pricing, store, summary, vat, vipps
+from app import trackless_billing as tb
 from app import brand as brands
 from app import i18n
 from app import landing as trackless_landing
@@ -304,8 +305,14 @@ def _money(ore: int) -> str:
     return trackless_landing.money(ore) if i18n.english() else pricing.kr(ore)
 
 
+def _plan_price(plan: str) -> str:
+    """The monthly price of a plan excluding VAT, as the price lists show it: kroner on
+    Sporløs, euro on Trackless. (A buyer in Norway on Trackless pays the krone price.)"""
+    return pricing.eur(pricing.PLAN_EUR_CENTS[plan]) if i18n.english() else pricing.kr(pricing.PLAN_ORE[plan])
+
+
 def _plan_label(plan: str) -> str:
-    return _t("plan.label", name=_plan_name(plan), price=_money(pricing.PLAN_ORE[plan]))
+    return _t("plan.label", name=_plan_name(plan), price=_plan_price(plan))
 # 25 % MVA as a Stripe TaxRate (exclusive): Checkout adds it on top of the plan price.
 STRIPE_TAX_RATE = _stripe_env("STRIPE_TAX_RATE")
 # Norwegian invoices must name the seller's org.nr, "MVA" and Foretaksregisteret;
@@ -319,7 +326,9 @@ def _invoice_footer() -> str:
     """The seller footer. «MVA» and «Foretaksregisteret» are legal terms and stay."""
     if not i18n.english():
         return _STRIPE_INVOICE_FOOTER
-    return ("Datamynt AS · Org. no. 936 017 207 MVA · Foretaksregisteret · "
+    # The invoice is headed by the account's name and web address (Datamynt AS, sporlos.no),
+    # so this line is where a Trackless buyer sees what the invoice is for.
+    return ("Trackless (trackless.digital) is a service from Datamynt AS · Org. no. 936 017 207 MVA · Foretaksregisteret · "
             "Maridalsveien 163, 0461 Oslo, Norway")
 
 # Tak på hvor mange bekreftelses-e-poster /signup kan utløse. Romslig for ekte
@@ -510,6 +519,10 @@ def hero_stats(request):
 
 # Strukturert data (JSON-LD) for Google: hva produktet ER + prisspenn.
 def _ld_landing(brand) -> str:
+    if brand is brands.TRACKLESS:
+        currency, prices = "EUR", [c // 100 for c in pricing.PLAN_EUR_CENTS.values()]
+    else:
+        currency, prices = "NOK", [o // 100 for o in pricing.PLAN_ORE.values()]
     return (
         '<script type="application/ld+json">'
         + json.dumps(
@@ -531,10 +544,10 @@ def _ld_landing(brand) -> str:
                         "description": i18n.t(brand.lang, "meta.ld_description"),
                         "offers": {
                             "@type": "AggregateOffer",
-                            "priceCurrency": "NOK",
-                            "lowPrice": "99",
-                            "highPrice": "599",
-                            "offerCount": "3",
+                            "priceCurrency": currency,
+                            "lowPrice": str(min(prices)),
+                            "highPrice": str(max(prices)),
+                            "offerCount": str(len(prices)),
                         },
                     },
                 ],
@@ -1844,14 +1857,16 @@ def _kr(ore: int) -> int | float:
     return ore // 100 if ore % 100 == 0 else round(ore / 100, 2)
 
 
-def _purchase_event(plan: str, payment: str, revenue_ore: int, *, annual: bool = False) -> list:
+def _purchase_event(plan: str, payment: str, revenue_ore: int, *, annual: bool = False,
+                    currency: str = "NOK") -> list:
     """The sporlos('purchase', …) call for one completed order, as [name, data].
 
     Revenue is what Datamynt actually earns: the amount EXCLUDING VAT (mva is passed on to
-    the state, and the price list is set ex. VAT). One item, named after the plan."""
+    the state, and the price list is set ex. VAT). One item, named after the plan. The amount
+    is in hundredths of `currency`."""
     name = f"{brands.current().name} {_plan_name(plan)}" + (_t("bill.annual_suffix") if annual else "")
     kr = _kr(revenue_ore)
-    return ["purchase", {"revenue": kr, "currency": "NOK", "payment": payment,
+    return ["purchase", {"revenue": kr, "currency": currency, "payment": payment,
                          "items": [{"name": name, "qty": 1, "price": kr}]}]
 
 
@@ -2449,10 +2464,11 @@ def billing_checkout_return(request):
         return RedirectResponse("/app", status_code=302)
     # What was really charged, excluding VAT (coupons included); the list price if Stripe omits it.
     total, tax = obj.get("amount_total"), (obj.get("total_details") or {}).get("amount_tax") or 0
+    euro = str(obj.get("currency") or "").lower() == "eur" or (obj.get("metadata") or {}).get("market") == tb.EUR
     ore = total - tax if isinstance(total, int) and isinstance(tax, int) and total >= tax \
-        else pricing.PLAN_ORE[plan]
+        else (pricing.PLAN_EUR_CENTS if euro else pricing.PLAN_ORE)[plan]
     request.session["paid_seen"] = (seen + [sid])[-5:]
-    return _track_redirect(request, [_purchase_event(plan, "stripe_card", ore)], "/app")
+    return _track_redirect(request, [_purchase_event(plan, "stripe_card", ore, currency="EUR" if euro else "NOK")], "/app")
 
 
 def billing_checkout(request):
@@ -2464,6 +2480,8 @@ def billing_checkout(request):
     price = STRIPE_PRICES.get(plan)
     if not stripe or not price:
         return RedirectResponse("/app", status_code=302)
+    if brands.current() is brands.TRACKLESS:
+        return _trackless_card_norway(request, user, plan)
     tenant = store.get_tenant(user["tid"]) or {}
     sub_data = {"metadata": {"tenant_id": str(user["tid"]), "plan": plan}}
     if STRIPE_TAX_RATE:
@@ -2489,11 +2507,17 @@ def billing_checkout(request):
     )
     # The seller footer (org.nr, MVA, Foretaksregisteret) has to be on the customer BEFORE
     # Checkout creates the first invoice; set afterwards, it only reaches later invoices.
-    cust = tenant.get("stripe_customer_id")
+    cust = stored = tenant.get("stripe_customer_id")
     try:
         if cust:
-            stripe.Customer.modify(cust, invoice_settings={"footer": _invoice_footer()})
-        else:
+            same = stripe.Customer.modify(cust, invoice_settings={"footer": _invoice_footer()})
+            if tb.market_of(same) == tb.EUR:
+                # Made on trackless.digital for a euro sale: another currency, and perhaps set
+                # to reverse charge, which would take the Norwegian VAT off this one.
+                if _paying(tenant):
+                    return RedirectResponse("/app", status_code=302)
+                cust = stored = None
+        if not cust:
             me = store.get_user(user["uid"]) or {}
             cust = stripe.Customer.create(
                 email=me.get("email"),
@@ -2503,7 +2527,7 @@ def billing_checkout(request):
             store.set_stripe_customer(user["tid"], cust)
     except Exception as e:  # never block a sale on the footer: Checkout makes the customer
         log.error("stripe customer: %s", type(e).__name__)
-        cust = tenant.get("stripe_customer_id")
+        cust = stored
     if cust:
         kwargs["customer"] = cust
         kwargs["customer_update"] = {"name": "auto", "address": "auto"}
@@ -2561,10 +2585,16 @@ async def stripe_webhook(request):
             store.set_tenant_plan(
                 int(tid), plan, customer_id=obj.get("customer"), sub_id=obj.get("subscription")
             )
+            if (obj.get("metadata") or {}).get("market") == tb.EUR:
+                # A Sporløs account that bought in euro is a Trackless customer from now on:
+                # that decides the language of its mails and which portal it gets.
+                store.set_tenant_brand(int(tid), brands.TRACKLESS.slug)
         if obj.get("customer"):
             try:  # seller details on every invoice/receipt (best effort, never blocks the plan)
                 # Stripe calls one address for both fronts: the account decides the language.
-                with brands.use(brands.by_slug(store.tenant_brand(int(tid)) if tid else None)):
+                market = (obj.get("metadata") or {}).get("market") or ""
+                with brands.use(brands.TRACKLESS if market
+                                else brands.by_slug(store.tenant_brand(int(tid)) if tid else None)):
                     stripe.Customer.modify(
                         obj["customer"], invoice_settings={"footer": _invoice_footer()}
                     )
@@ -2606,10 +2636,12 @@ def _apply_stripe_subscription(tid: int, obj: dict) -> None:
     if obj.get("status") not in ("active", "trialing", "past_due"):
         return
     items = ((obj.get("items") or {}).get("data") or [])
-    price_id = ((items[0].get("price") or {}).get("id")) if items else None
-    by_price = {v: k for k, v in STRIPE_PRICES.items() if v}
-    if price_id in by_price:
-        store.set_tenant_plan(tid, by_price[price_id])
+    price = (items[0].get("price") or {}) if items else {}
+    plan = tb.plan_of_price(price, STRIPE_PRICES)
+    if plan:
+        store.set_tenant_plan(tid, plan)
+    elif price:
+        log.warning("stripe: unknown price %s, tenant %s keeps its plan", price.get("id"), tid)
     store.set_plan_ends_at(tid, _stripe_sub_ends(obj))
 
 
@@ -2637,6 +2669,18 @@ def billing_portal(request):
     cust = tenant.get("stripe_customer_id")
     if not stripe or not cust:
         return RedirectResponse("/app", status_code=302)
+    if brands.current() is brands.TRACKLESS or store.tenant_brand(user["tid"]) == brands.TRACKLESS.slug:
+        try:
+            with brands.use(brands.TRACKLESS):
+                url = tb.open_portal(stripe, customer=cust, sub_id=tenant.get("stripe_subscription_id"),
+                                     base=_base(), nok_prices=STRIPE_PRICES)
+            return RedirectResponse(url, status_code=303)
+        except tb.BillingError:
+            with brands.use(brands.TRACKLESS):
+                return _trackless_message(
+                    request, "We could not open your subscription",
+                    f"Try again in a moment. If you want to cancel, you can also write to {_mail_link()} "
+                    "and we do it for you.", 503)
     try:
         sess = stripe.billing_portal.Session.create(
             customer=cust, locale=_t("bill.stripe_locale"), return_url=f"{_base()}/app?fra=stripe"
@@ -2654,6 +2698,10 @@ def vipps_start(request):
     plan = request.query_params.get("plan", "")
     if not vipps.configured() or plan not in vipps.PLAN_ORE:
         return RedirectResponse("/app", status_code=302)
+    if brands.current() is brands.TRACKLESS and (
+            not _norwegian_buyer(request, user) or _paying(store.get_tenant(user["tid"]) or {})):
+        # Kroner with Norwegian VAT is only for companies in Norway. /betal asks which country.
+        return RedirectResponse(f"/betal?plan={plan}", status_code=302)
     # Starting a new agreement replaces the stored agreement id. That must never orphan an
     # agreement that is live at Vipps (it would keep running, untracked by the nightly sweep).
     # This is a plain GET, so it can also be reached by a stale tab or a link.
@@ -2734,6 +2782,16 @@ async def betal(request):
         return RedirectResponse(f"/signup?plan={plan}", status_code=302)
     if plan not in _PLAN_LABELS:
         return RedirectResponse("/app", status_code=302)
+    buyer_box = ""
+    if brands.current() is brands.TRACKLESS:
+        running = _trackless_running(request, user)
+        if running:
+            return running
+        buyer = _norwegian_buyer(request, user)
+        if not buyer or request.query_params.get("change"):
+            return _trackless_form(request, plan, _remembered_buyer(request, user))
+        buyer_box = (checkout_en.CSS + checkout_en.company(buyer, buyer.assess())
+                     + f'<p class=muted><a href="/betal?plan={plan}&amp;change=1">Change the company or country</a></p>')
     knapper = ""
     if stripe and STRIPE_PRICES.get(plan):
         knapper += (
@@ -2762,11 +2820,201 @@ async def betal(request):
         f"""<h1>{_t('bill.almost')}</h1>
 <p class=muted>{_t('bill.you_chose')} <b>{escape(_plan_name(plan))}</b>:
 {_t('bill.price_month', price=_money(ore), total=_money(pricing.incl(ore)))}
-{_t('bill.recurring')}</p>
+{_t('bill.recurring')}</p>{buyer_box}
 {knapper}
 <p class=muted>{_t('bill.annual_offer', price=_money(pricing.annual_ore(plan)), total=_money(pricing.incl(pricing.annual_ore(plan))))}</p>
 <p class=muted style="margin-top:1rem"><a href="/app">{_t('bill.or_trial')}</a></p>""",
     )
+
+
+# ── the Trackless checkout ───────────────────────────────────────────────────
+# /betal asks for the company and its country, /betal/company shows the VAT and sends the buyer
+# to Stripe, /betal/details changes them on a running subscription. A buyer in Norway goes on
+# to the krone page above. app/vat.py decides, app/trackless_billing.py talks to Stripe.
+_VAT_CHECKS_HOURLY = 40
+_vat_checks: dict[tuple[int, int], int] = {}
+
+
+def _mail_link() -> str:
+    mail = brands.current().contact_email
+    return f'<a href="mailto:{mail}">{mail}</a>'
+
+
+def _trackless_message(request, title: str, body: str, status_code: int = 200):
+    return _shell(request, title, checkout_en.message(title, body), status_code=status_code)
+
+
+def _remembered_buyer(request, user) -> vat.Buyer:
+    """The company details typed earlier in this login (kept in the signed session cookie)."""
+    kept = request.session.get("buyer")
+    if isinstance(kept, dict) and kept.get("tid") == user["tid"]:
+        return vat.Buyer.read(kept)
+    return vat.Buyer.read({"company": (store.get_tenant(user["tid"]) or {}).get("name")})
+
+
+def _norwegian_buyer(request, user) -> vat.Buyer | None:
+    """The remembered buyer, when it is a company in Norway with complete details."""
+    buyer = _remembered_buyer(request, user)
+    if buyer.country == "NO" and not buyer.missing() and buyer.assess().kind == vat.NORWAY:
+        return buyer
+    return None
+
+
+def _trackless_form(request, plan: str, buyer: vat.Buyer, error: str = "", rate_without_number=None):
+    return _shell(request, "Payment", checkout_en.form(
+        action="/betal/company", plan=plan, buyer=buyer, error=error, rate_without_number=rate_without_number))
+
+
+def _paying(tenant: dict) -> str:
+    """How a paid plan is paid, else "". A Vipps agreement nobody approved is not a plan, so it
+    must not keep the buyer from choosing another way to pay."""
+    return _running_subscription(tenant) if tenant.get("plan") in _PAID_PLANS else ""
+
+
+def _trackless_running(request, user):
+    """A page instead of a second purchase when the account already pays, else None."""
+    running = _paying(store.get_tenant(user["tid"]) or {})
+    if not running:
+        return None
+    how = {"stripe": 'You can change the plan or cancel under <a href="/billing/portal">Manage subscription</a>.',
+           "vipps": 'You pay with Vipps. End that agreement on <a href="/app">your account page</a> first, or write '
+                    f"to {_mail_link()}.",
+           "invoice": f"You pay by annual invoice. Write to {_mail_link()} to change it."}[running]
+    return _trackless_message(request, "You already have a plan", how)
+
+
+def _too_many_vat_checks(tid: int) -> bool:
+    """A cap per account, so our form cannot be used to run through VAT numbers in VIES."""
+    hour = int(time.time() // 3600)
+    for key in [k for k in _vat_checks if k[1] != hour]:
+        _vat_checks.pop(key, None)
+    _vat_checks[(tid, hour)] = _vat_checks.get((tid, hour), 0) + 1
+    return _vat_checks[(tid, hour)] > _VAT_CHECKS_HOURLY
+
+
+async def _read_buyer(request, user):
+    """(form, buyer, decision, error) from a posted company form. No decision: show `error`."""
+    f = await request.form()
+    buyer = vat.Buyer.read(f)
+    if f.get("step") == "without_number":
+        buyer = buyer.without_number()
+    if f.get("step") == "edit":
+        return f, buyer, None, ""
+    if buyer.missing():
+        return f, buyer, None, "Fill in company name, country, street and city."
+    if _too_many_vat_checks(user["tid"]):
+        return f, buyer, None, "Too many tries right now. Wait an hour and try again."
+    decision = await asyncio.to_thread(buyer.assess)
+    return f, buyer, decision, "" if decision.ok else checkout_en.refusal(decision, brands.current().contact_email)
+
+
+async def trackless_company(request):
+    """The company form on Trackless: first the summary with the VAT, then Stripe. Everything
+    that matters is decided again here at every step. The form only carries what was typed."""
+    if brands.current() is not brands.TRACKLESS:
+        return _not_found_page(request)
+    user = _user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=302)
+    if request.method != "POST":
+        plan = request.query_params.get("plan", "")
+        return RedirectResponse(f"/betal?plan={plan}" if plan in _PLAN_LABELS else "/app", status_code=302)
+    f, buyer, d, error = await _read_buyer(request, user)
+    plan = str(f.get("plan") or "")
+    if plan not in _PLAN_LABELS:
+        return RedirectResponse("/app", status_code=302)
+    running = _trackless_running(request, user)
+    if running:
+        return running
+    if not d or not d.ok:
+        return _trackless_form(request, plan, buyer, error, d.rate_without_number if d and d.reason == "vies_down"
+                               else None)
+    request.session["buyer"] = {**buyer.as_dict(), "tid": user["tid"]}
+    if d.kind == vat.NORWAY:
+        return RedirectResponse(f"/betal?plan={plan}", status_code=303)
+    net = pricing.PLAN_EUR_CENTS[plan]
+    if f.get("step") != "pay" or f.get("shown") != checkout_en.shown(d, net):
+        notice = "The VAT is not the same as before. Look at the new total." if f.get("step") == "pay" else ""
+        return _shell(request, "Payment", checkout_en.review(
+            action="/betal/company", plan=plan, buyer=buyer, d=d, net=net, onclick=_checkout_click("card"),
+            notice=notice))
+    return await asyncio.to_thread(_trackless_pay, request, user, plan, buyer, d)
+
+
+def _trackless_card_norway(request, user, plan: str):
+    """Card in kroner on Trackless. Only for the company in Norway that the buyer typed in."""
+    buyer = _norwegian_buyer(request, user)
+    if not buyer or _paying(store.get_tenant(user["tid"]) or {}):
+        return RedirectResponse(f"/betal?plan={plan}", status_code=302)
+    return _trackless_pay(request, user, plan, buyer, buyer.assess())
+
+
+def _trackless_pay(request, user, plan: str, buyer: vat.Buyer, d: vat.Decision):
+    if not stripe:
+        return _trackless_message(request, "Card payment is not open yet",
+                                  f"Write to {_mail_link()} and we will help you.", 503)
+    try:
+        url = tb.start_checkout(
+            stripe, plan=plan, buyer=buyer, decision=d, tid=user["tid"],
+            stored_customer=(store.get_tenant(user["tid"]) or {}).get("stripe_customer_id"),
+            email=(store.get_user(user["uid"]) or {}).get("email"), footer=_invoice_footer(), base=_base(),
+            nok_prices=STRIPE_PRICES, norwegian_rate=STRIPE_TAX_RATE,
+            save_customer=lambda cust: store.set_stripe_customer(user["tid"], cust))
+    except tb.AlreadySubscribed:
+        return _trackless_message(
+            request, "You already have a subscription",
+            f'See it under <a href="/billing/portal">Manage subscription</a>, or write to {_mail_link()}.')
+    except tb.BillingError as e:
+        log.error("trackless checkout refused: %s", e)
+        return _trackless_message(
+            request, "We could not open the payment page",
+            f"Nothing is charged. Try again in a moment, or write to {_mail_link()}.", 503)
+    return RedirectResponse(url, status_code=303)
+
+
+async def trackless_details(request):
+    """Company and VAT details of a running card subscription on Trackless."""
+    if brands.current() is not brands.TRACKLESS:
+        return _not_found_page(request)
+    user = _user(request)
+    if not user:
+        return RedirectResponse("/login", status_code=302)
+    tenant = store.get_tenant(user["tid"]) or {}
+    sub_id, plan = tenant.get("stripe_subscription_id"), tenant.get("plan")
+    if not stripe or _running_subscription(tenant) != "stripe" or plan not in pricing.PLAN_ORE:
+        return RedirectResponse("/app", status_code=302)
+    failed = ("We could not reach your subscription",
+              f"Try again in a moment, or write to {_mail_link()} and we will change the details for you.", 503)
+    try:
+        currency, now = await asyncio.to_thread(tb.read_details, stripe, sub_id)
+    except tb.BillingError:
+        return _trackless_message(request, *failed)
+
+    def form(buyer, error="", rate=None):
+        return _shell(request, "Company and VAT details", checkout_en.form(
+            action="/betal/details", plan=plan, buyer=buyer, error=error, change=True, rate_without_number=rate))
+    if request.method != "POST":
+        return form(now)
+    f, buyer, d, error = await _read_buyer(request, user)
+    if not d or not d.ok:
+        return form(buyer, error, d.rate_without_number if d and d.reason == "vies_down" else None)
+    if (currency == "nok") != (d.kind == vat.NORWAY):
+        # Norway pays in kroner and everyone else in euro, and Stripe cannot change the
+        # currency of a subscription.
+        return form(buyer, "Companies in Norway pay in NOK and all others in euro, so this change needs a new "
+                           'subscription. Cancel this one under <a href="/billing/portal">Manage subscription</a>, '
+                           f"and choose a plan again when it has ended. Or write to {_mail_link()}.")
+    net = (pricing.PLAN_ORE if d.kind == vat.NORWAY else pricing.PLAN_EUR_CENTS)[plan]
+    if f.get("step") != "pay" or f.get("shown") != checkout_en.shown(d, net):
+        return _shell(request, "Company and VAT details", checkout_en.review(
+            action="/betal/details", plan=plan, buyer=buyer, d=d, net=net, change=True))
+    try:
+        await asyncio.to_thread(
+            tb.change_details, stripe, sub_id, buyer, d, tid=user["tid"], footer=_invoice_footer(),
+            norwegian_rate=STRIPE_TAX_RATE)
+    except tb.BillingError:
+        return _trackless_message(request, *failed)
+    return _trackless_message(request, "The details are saved", "They apply from your next invoice.")
 
 
 def _iso_date(v) -> str:
@@ -6217,7 +6465,7 @@ def dashboard(request):
             # on /betal, so the account page never shows a grid of plan × method buttons.
             cards = "".join(
                 f'<a class="pp{" hl" if k == "vekst" else ""}" href="/betal?plan={k}">'
-                f"<b>{_plan_name(k)}</b><span>{_t('app.price_month', price=_money(pricing.PLAN_ORE[k]))}</span>"
+                f"<b>{_plan_name(k)}</b><span>{_t('app.price_month', price=_plan_price(k))}</span>"
                 f"<small>{_t('app.price_incl', total=_money(pricing.incl(pricing.PLAN_ORE[k])), what=_t(what))}</small></a>"
                 for k, what in (("liten", "plan.what.liten"), ("vekst", "plan.what.vekst"), ("pro", "plan.what.pro"))
             )
@@ -6323,6 +6571,8 @@ def dashboard(request):
                 )
             elif stripe and tenant.get("stripe_customer_id"):
                 portal = _t("app.plan.manage")
+                if brands.current() is brands.TRACKLESS:
+                    portal += ' · <a href="/betal/details" style="color:var(--info)">Company and VAT details</a>'
             elif tenant.get("invoice_details"):
                 through = escape(_iso_date(tenant.get("invoice_paid_through")))
                 portal = _t("app.plan.invoice", date=through)
@@ -7049,6 +7299,8 @@ routes = [
     Route("/auth/sso/callback", sso_callback),
     Route("/auth/sso/bekreft", sso_confirm),
     Route("/betal", betal),
+    Route("/betal/company", trackless_company, methods=["GET", "POST"]),
+    Route("/betal/details", trackless_details, methods=["GET", "POST"]),
     Route("/betal/faktura", betal_faktura, methods=["GET", "POST"]),
     Route("/billing/checkout", billing_checkout),
     Route("/billing/checkout/retur", billing_checkout_return),
