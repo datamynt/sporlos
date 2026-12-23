@@ -723,17 +723,21 @@ def _now_str() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def set_invoice_billing(tenant_id: int, plan: str, details: dict, paid_through: str) -> None:
+def set_invoice_billing(tenant_id: int, plan: str, details: dict, paid_through: str,
+                        ended_vipps: str | None = None) -> bool:
     """Annual invoice: the plan starts now; details (JSON) are what the invoice needs.
-    paid_through is the end of the invoiced year, for the renewal."""
+    paid_through is the end of the invoiced year, for the renewal. From now on it is the only
+    thing this account pays with. False: see _NO_OTHER_VIPPS."""
     ensure_retention_schema()
     with _cursor() as cur:
         cur.execute(
             f"UPDATE tenants SET plan = {P}, invoice_details = {P}, invoice_paid_through = {P}, "
             f"cancelled_at = NULL, deletion_warned_at = NULL, "
-            f"stripe_subscription_id = NULL, plan_ends_at = NULL WHERE id = {P}",
-            (plan, json.dumps(details, ensure_ascii=False), paid_through, tenant_id),
+            f"stripe_subscription_id = NULL, plan_ends_at = NULL, {_VIPPS_GONE} "
+            f"WHERE id = {P} AND {_NO_OTHER_VIPPS}",
+            (plan, json.dumps(details, ensure_ascii=False), paid_through, tenant_id, ended_vipps or ""),
         )
+        return cur.rowcount > 0
 
 
 def accept_dpa(tenant_id: int, version: str) -> None:
@@ -938,18 +942,47 @@ def set_checkout_customer(tenant_id: int, customer_id: str) -> None:
             f"UPDATE tenants SET stripe_checkout_customer_id = {P} WHERE id = {P}", (customer_id, tenant_id))
 
 
-def complete_card_sale(tenant_id: int, plan: str, customer_id: str, sub_id: str, ends: str | None) -> None:
-    """A card subscription runs: from now on it is the only thing this account pays with."""
+# What a new purchase does with the last Vipps agreement. It is only forgotten when Vipps has
+# said that THIS one is over (`ended_vipps`). If another one has been stored meanwhile, the update
+# matches no row: an agreement that can still charge is never forgotten.
+_VIPPS_GONE = "vipps_agreement_id = NULL, vipps_pending_plan = NULL, vipps_charged_through = NULL"
+_NO_OTHER_VIPPS = f"(vipps_agreement_id IS NULL OR vipps_agreement_id = {P})"
+
+
+def complete_card_sale(tenant_id: int, plan: str, customer_id: str, sub_id: str, ends: str | None,
+                       ended_vipps: str | None = None) -> bool:
+    """A card subscription runs: from now on it is the only thing this account pays with. An
+    invoice year that was ended by hand is over for good. False: see _NO_OTHER_VIPPS."""
     ensure_retention_schema()
     cancelled_sql, cancelled_args = _cancelled_at_sql(plan)
     with _cursor() as cur:
         cur.execute(
             f"UPDATE tenants SET plan = {P}, {cancelled_sql}, stripe_customer_id = {P}, "
             f"stripe_subscription_id = {P}, stripe_checkout_customer_id = NULL, plan_ends_at = {P}, "
-            f"vipps_agreement_id = NULL, vipps_pending_plan = NULL, vipps_charged_through = NULL "
-            f"WHERE id = {P}",
-            (plan, *cancelled_args, customer_id, sub_id, ends, tenant_id),
+            f"invoice_paid_through = NULL, {_VIPPS_GONE} WHERE id = {P} AND {_NO_OTHER_VIPPS}",
+            (plan, *cancelled_args, customer_id, sub_id, ends, tenant_id, ended_vipps or ""),
         )
+        return cur.rowcount > 0
+
+
+def follow_card_subscription(tenant_id: int, sub_id: str, plan: str | None, ends: str | None) -> None:
+    """The plan (None: unknown, keep it) and end date of the stored card subscription."""
+    ensure_retention_schema()
+    clock, _ = _cancelled_at_sql(plan)
+    with _cursor() as cur:
+        cur.execute(f"UPDATE tenants SET plan = COALESCE({P}, plan), {clock}, plan_ends_at = {P} "
+                    f"WHERE id = {P} AND stripe_subscription_id = {P}", (plan, ends, tenant_id, sub_id))
+
+
+def end_card_subscription(tenant_id: int, sub_id: str, keep_plan: bool = False) -> None:
+    """The stored card subscription is over. Its id is forgotten, so a late or repeated event about
+    it can never touch what the account gets afterwards, such as a plan set by hand."""
+    ensure_retention_schema()
+    cancelled_sql, args = ("plan = plan", []) if keep_plan else _cancelled_at_sql("cancelled")
+    plan = "" if keep_plan else "plan = 'cancelled', "
+    with _cursor() as cur:
+        cur.execute(f"UPDATE tenants SET {plan}{cancelled_sql}, stripe_subscription_id = NULL, plan_ends_at = NULL "
+                    f"WHERE id = {P} AND stripe_subscription_id = {P}", (*args, tenant_id, sub_id))
 
 
 def set_tenant_plan(
@@ -983,50 +1016,72 @@ def get_tenant_by_customer(customer_id: str) -> dict | None:
         return dict(r) if r else None
 
 
-def set_vipps_pending(tenant_id: int, agreement_id: str, plan: str) -> None:
-    """Bruker har startet Vipps-flyt — avtale opprettet, venter på godkjenning i appen."""
+# Everything below that changes a Vipps agreement names the agreement it is about. The return page
+# and the nightly job first ask Vipps and then write, and the buyer may have bought something else
+# in between. True: it was still that agreement.
+
+def set_vipps_pending(tenant_id: int, agreement_id: str, plan: str, ended_vipps: str | None = None) -> bool:
+    """Bruker har startet Vipps-flyt — avtale opprettet, venter på godkjenning i appen.
+    vipps_charged_through is kept: an earlier agreement that was stopped has paid until then."""
     with _cursor() as cur:
         cur.execute(
-            f"UPDATE tenants SET vipps_agreement_id = {P}, vipps_pending_plan = {P} WHERE id = {P}",
-            (agreement_id, plan, tenant_id),
+            f"UPDATE tenants SET vipps_agreement_id = {P}, vipps_pending_plan = {P} "
+            f"WHERE id = {P} AND {_NO_OTHER_VIPPS}",
+            (agreement_id, plan, tenant_id, ended_vipps or ""),
         )
+        return cur.rowcount > 0
 
 
-def activate_vipps(tenant_id: int, plan: str, charged_through: str) -> None:
+def activate_vipps(tenant_id: int, agreement_id: str, plan: str, charged_through: str) -> bool:
     """Avtalen ble ACTIVE — sett plan og neste forfallsdato (første mnd er trukket).
-    An ended card subscription is forgotten: Vipps is what the account pays with now."""
+    Only once: a second visit to the return page finds nothing pending. Vipps is what the account
+    pays with now, so an ended card subscription or invoice year is forgotten."""
     ensure_retention_schema()
     with _cursor() as cur:
         cur.execute(
             f"UPDATE tenants SET plan = {P}, vipps_pending_plan = NULL, cancelled_at = NULL, "
-            f"deletion_warned_at = NULL, vipps_charged_through = {P}, "
-            f"stripe_subscription_id = NULL, plan_ends_at = NULL WHERE id = {P}",
-            (plan, charged_through, tenant_id),
+            f"deletion_warned_at = NULL, vipps_charged_through = {P}, invoice_paid_through = NULL, "
+            f"stripe_subscription_id = NULL, plan_ends_at = NULL "
+            f"WHERE id = {P} AND vipps_agreement_id = {P} AND vipps_pending_plan IS NOT NULL",
+            (plan, charged_through, tenant_id, agreement_id),
         )
+        return cur.rowcount > 0
 
 
-def set_vipps_charged_through(tenant_id: int, charged_through: str) -> None:
+def set_vipps_charged_through(tenant_id: int, agreement_id: str, charged_through: str) -> bool:
     with _cursor() as cur:
         cur.execute(
-            f"UPDATE tenants SET vipps_charged_through = {P} WHERE id = {P}",
-            (charged_through, tenant_id),
+            f"UPDATE tenants SET vipps_charged_through = {P} WHERE id = {P} AND vipps_agreement_id = {P}",
+            (charged_through, tenant_id, agreement_id),
         )
+        return cur.rowcount > 0
 
 
-def clear_vipps(tenant_id: int, new_plan: str | None = None) -> None:
-    """Avtalen er stoppet/utløpt — rydd Vipps-feltene (og ev. sett plan)."""
-    sets = "vipps_agreement_id = NULL, vipps_pending_plan = NULL, vipps_charged_through = NULL"
-    if new_plan:
-        ensure_retention_schema()
+def drop_vipps_draft(tenant_id: int, agreement_id: str) -> bool:
+    """The agreement ended without being approved. The plan is not touched. If an earlier agreement
+    has paid for a period, the nightly job must still end the plan after it, so the (ended)
+    agreement and the date stay until then."""
     with _cursor() as cur:
-        if new_plan:
-            cancelled_sql, cancelled_args = _cancelled_at_sql(new_plan)
-            cur.execute(
-                f"UPDATE tenants SET {sets}, plan = {P}, {cancelled_sql} WHERE id = {P}",
-                (new_plan, *cancelled_args, tenant_id),
-            )
-        else:
-            cur.execute(f"UPDATE tenants SET {sets} WHERE id = {P}", (tenant_id,))
+        cur.execute(
+            f"UPDATE tenants SET vipps_pending_plan = NULL, vipps_agreement_id = "
+            f"CASE WHEN vipps_charged_through IS NULL THEN NULL ELSE vipps_agreement_id END "
+            f"WHERE id = {P} AND vipps_agreement_id = {P} AND vipps_pending_plan IS NOT NULL",
+            (tenant_id, agreement_id),
+        )
+        return cur.rowcount > 0
+
+
+def end_vipps(tenant_id: int, agreement_id: str) -> bool:
+    """A stopped agreement whose paid period is over: the plan ends."""
+    ensure_retention_schema()
+    cancelled_sql, args = _cancelled_at_sql("cancelled")
+    with _cursor() as cur:
+        cur.execute(
+            f"UPDATE tenants SET {_VIPPS_GONE}, plan = 'cancelled', {cancelled_sql} "
+            f"WHERE id = {P} AND vipps_agreement_id = {P} AND vipps_pending_plan IS NULL",
+            (*args, tenant_id, agreement_id),
+        )
+        return cur.rowcount > 0
 
 
 def vipps_tenants() -> list[dict]:

@@ -78,6 +78,11 @@ class _FakeStripe:
         def list(customer, **kw):
             return {"data": [x for x in SUBS.values() if x.get("customer") == customer]}
 
+    class Invoice:
+        @staticmethod
+        def list(**kw):
+            return {"data": [{"id": "in_1"}]}  # everything here is paid
+
     class Customer:
         @staticmethod
         def retrieve(cid):
@@ -216,14 +221,13 @@ class StripeCheckoutTest(unittest.TestCase):
     def test_plan_change_in_portal_follows_the_price(self):
         tid, uid, c = account("bytt@example.no")
         store.set_tenant_plan(tid, "liten", customer_id="cus_bytt", sub_id="sub_b")
-        self._hook("customer.subscription.updated", {
-            "customer": "cus_bytt", "status": "active",
-            "items": {"data": [{"price": {"id": "price_pro"}}]}})
+        SUBS["sub_b"] = {"id": "sub_b", "customer": "cus_bytt", "status": "active",
+                         "items": {"data": [{"price": {"id": "price_pro"}}]}}
+        self._hook("customer.subscription.updated", SUBS["sub_b"])
         self.assertEqual(store.get_tenant(tid)["plan"], "pro")
         # Unknown price or inactive status: leave the plan alone.
-        self._hook("customer.subscription.updated", {
-            "customer": "cus_bytt", "status": "incomplete_expired",
-            "items": {"data": [{"price": {"id": "price_liten"}}]}})
+        SUBS["sub_b"].update(status="incomplete_expired", items={"data": [{"price": {"id": "price_liten"}}]})
+        self._hook("customer.subscription.updated", SUBS["sub_b"])
         self.assertEqual(store.get_tenant(tid)["plan"], "pro")
 
 
@@ -232,6 +236,7 @@ class CancelTest(unittest.TestCase):
     cancellation and its end date instead of a plain «Plan: Liten»."""
 
     def _hook(self, typ: str, obj: dict):
+        SUBS[obj["id"]] = obj  # the event only tells us to look: what counts is what Stripe answers
         body = json.dumps({"type": typ, "data": {"object": obj}})
         return TestClient(main.app).post("/webhooks/stripe", content=body,
                                          headers={"stripe-signature": "t"})
@@ -347,6 +352,7 @@ class InvoiceTest(unittest.TestCase):
     def test_existing_card_subscription_is_not_doubled(self):
         tid, uid, c = account("dobbel@example.no")
         store.set_tenant_plan(tid, "liten", customer_id="cus_d", sub_id="sub_d")
+        SUBS["sub_d"] = {"id": "sub_d", "customer": "cus_d", "status": "active"}
         SENT.clear()
         r = c.post("/betal/faktura", data={"plan": "vekst", "company": "D AS", "org_nr": "936017207",
                                            "address": "Gate 1", "postal": "0461 Oslo",
@@ -429,7 +435,7 @@ class BillingJobsFailLoudlyTest(unittest.TestCase):
         for agid in ("ag-down", "ag-charge-fails", "ag-ok"):
             tid, _ = store.create_account(f"{agid} AS", f"{agid}@example.no", hash_password("passord-123"))
             store.set_vipps_pending(tid, agid, "liten")
-            store.activate_vipps(tid, "liten", soon)
+            store.activate_vipps(tid, agid, "liten", soon)
             ids[agid] = tid
 
         def get_agreement(agid):
@@ -457,8 +463,8 @@ class BillingJobsFailLoudlyTest(unittest.TestCase):
             self.assertEqual(manage.main(["vipps-charges"]), 1)
         finally:
             vipps.configured, vipps.get_agreement, vipps.create_charge = real
-            for tid in ids.values():
-                store.clear_vipps(tid)
+            for agid, tid in ids.items():
+                store.end_vipps(tid, agid)
 
     def test_failed_reminder_mail_gives_non_zero_exit(self):
         from app import manage

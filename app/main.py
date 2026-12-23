@@ -2541,17 +2541,23 @@ def _sale_refused(request, user, e: sales.Refused, unknown: str):
     log.warning("sale stopped: tenant=%s %s", user["tid"], e.reason)
     if e.reason == sales.VIPPS_APPROVED:  # finish that one
         return RedirectResponse("/billing/vipps/retur", status_code=302)
+    given = False
     if e.subscription:
-        # Paid already, and the webhook about it is late or lost. Show the plan now.
+        # If it is paid, the webhook about it is late or lost. Show the plan now.
         try:
             with sales.lock(user["tid"]):
-                _card_sale_completed(user["tid"], e.subscription)
+                given = _card_sale_completed(user["tid"], e.subscription)
         except Exception as err:
             log.error("stripe subscription not taken over: %s", type(err).__name__)
     if brands.current() is not brands.TRACKLESS:
-        return RedirectResponse({sales.RUNNING: "/app", sales.VIPPS_WAITING: "/app?vipps=venter"}
+        return RedirectResponse({sales.RUNNING: "/app", sales.INVOICE: "/app", sales.VIPPS_WAITING: "/app?vipps=venter"}
                                 .get(e.reason, unknown), status_code=302)
-    if e.reason == sales.RUNNING:
+    if e.subscription and not given:
+        return _trackless_message(
+            request, "Your payment is on its way", "You have a subscription, but its payment has not reached us yet. "
+            "Some banks take a few days. Your plan starts when the money is here. If you have waited longer than "
+            f"a week, write to {_mail_link()}.")
+    if e.reason in (sales.RUNNING, sales.INVOICE):
         return _trackless_running(request, user) or _trackless_message(
             request, "You already have a subscription",
             f'See it under <a href="/billing/portal">Manage subscription</a>, or write to {_mail_link()}.')
@@ -2612,10 +2618,11 @@ async def stripe_webhook(request):
     elif typ == "checkout.session.async_payment_failed":
         log.warning("stripe: a delayed payment failed, tenant %s gets no plan", obj.get("client_reference_id"))
     elif typ in ("customer.subscription.updated", "customer.subscription.deleted"):
-        cust = obj.get("customer")
-        ten = store.get_tenant_by_customer(cust) if cust else None
-        if ten:
-            _apply_stripe_subscription(ten["id"], obj)
+        try:
+            await asyncio.to_thread(_subscription_changed, obj)
+        except Exception as e:
+            log.error("stripe webhook: %s, asking for the event again", type(e).__name__)
+            return PlainTextResponse("try again", status_code=503)
     return PlainTextResponse("ok", status_code=200)
 
 
@@ -2629,50 +2636,90 @@ def _checkout_completed(obj: dict) -> None:
     if obj.get("payment_status") == "unpaid":
         return  # a delayed payment method: async_payment_succeeded follows when the money is there
     tid, sub_id = obj.get("client_reference_id"), obj.get("subscription")
-    if not (str(tid or "").isdigit() and sub_id):
+    if str(tid or "").isdigit() and sub_id:
+        _card_sale(int(tid), sub_id, paid=obj.get("payment_status") in ("paid", "no_payment_required"))
+
+
+def _subscription_changed(obj: dict) -> None:
+    """customer.subscription.updated or .deleted. Stripe does not promise the order of events, so an
+    event only tells us to look: what the subscription is now is read from Stripe."""
+    sub_id, about = obj.get("id"), (obj.get("metadata") or {}).get("tenant_id")
+    owner = store.get_tenant_by_customer(obj["customer"]) if obj.get("customer") else None
+    tenant = store.get_tenant(owner["id"] if owner else int(about) if str(about or "").isdigit() else 0)
+    if not (tenant and sub_id):
         return
-    tid = int(tid)
-    sub = tb.plain(stripe.Subscription.retrieve(sub_id, expand=["default_payment_method"]))
-    with sales.lock(tid):
-        completed = _card_sale_completed(tid, sub)
-    if not completed:
-        return
-    market = (sub.get("metadata") or {}).get("market") or ""
-    try:  # seller details on every invoice/receipt (best effort, never blocks the plan)
-        # Stripe calls one address for both fronts: the sale decides the language.
-        with brands.use(brands.TRACKLESS if market else brands.SPORLOS):
-            stripe.Customer.modify(sub["customer"], invoice_settings={"footer": _invoice_footer()})
+    if tenant.get("stripe_subscription_id") == sub_id:
+        with sales.lock(tenant["id"]):
+            _apply_stripe_subscription(tenant["id"], _read_subscription(sub_id))
+    elif obj.get("status") in _SUB_RUNS:
+        # Not the one the account pays with. It only counts if it is a purchase whose money came
+        # late, after a first payment that failed: that gives no Checkout event.
+        _card_sale(tenant["id"], sub_id)
+
+
+def _read_subscription(sub_id: str) -> dict:
+    """The subscription as it is now. One that Stripe does not know is over."""
+    try:
+        return tb.plain(stripe.Subscription.retrieve(sub_id, expand=["default_payment_method"]))
     except Exception as e:
-        log.warning("stripe footer: %s", type(e).__name__)
-    if market == tb.EUR:
-        _note_buyer_location(tid, sub)
+        if tb.is_missing(e):
+            return {"id": sub_id, "status": "canceled"}
+        raise
 
 
-def _card_sale_completed(tid: int, sub: dict) -> bool:
-    """Make a running Stripe subscription the plan of the account. The only place that does it.
-    The caller holds the account's lock. False: it does not run, or something else does."""
+def _card_sale(tid: int, sub_id: str, paid: bool = False) -> None:
+    """Give the account the plan of a subscription that is paid, and do what comes after a sale.
+    `paid`: Stripe has just said so. Otherwise Stripe is asked."""
+    with sales.lock(tid):
+        sub = _read_subscription(sub_id)
+        if not _card_sale_completed(tid, sub, paid):
+            return
+        market = (sub.get("metadata") or {}).get("market") or ""
+        try:  # seller details on every invoice/receipt (best effort, never blocks the plan)
+            # Stripe calls one address for both fronts: the sale decides the language.
+            with brands.use(brands.TRACKLESS if market else brands.SPORLOS):
+                stripe.Customer.modify(sub["customer"], invoice_settings={"footer": _invoice_footer()})
+        except Exception as e:
+            log.warning("stripe footer: %s", type(e).__name__)
+        if market == tb.EUR:
+            _note_buyer_location(tid, sub)
+
+
+def _card_sale_completed(tid: int, sub: dict, paid: bool = False) -> bool:
+    """Make a running and paid Stripe subscription the plan of the account. The only place that
+    does it. The caller holds the account's lock. False: it does not run, no money has been
+    received, or something else runs."""
     items = ((sub.get("items") or {}).get("data") or [])
     price = (items[0].get("price") or {}) if items else {}
     plan = tb.plan_of_price(price, STRIPE_PRICES) or (sub.get("metadata") or {}).get("plan")
-    if sub.get("status") not in _SUB_RUNS:
+    if sub.get("status") not in _SUB_RUNS or not (paid or tb.was_paid(stripe, sub["id"])):
         return False
     tenant = store.get_tenant(tid)
     if not tenant or plan not in pricing.PLAN_ORE:
         _tell_us("Stripe-abonnement uten konto eller plan",
                  f"Abonnement {sub['id']} løper i Stripe, men konto {tid} eller planen finnes ikke hos oss.")
         return False
-    other = tenant.get("stripe_subscription_id")
-    if other and other != sub["id"] and tenant.get("plan") in _PAID_PLANS \
-            and tb.plain(stripe.Subscription.retrieve(other)).get("status") in _SUB_RUNS:
+    other, agreement, ended = tenant.get("stripe_subscription_id"), tenant.get("vipps_agreement_id"), None
+    if other == sub["id"]:
+        other = None
+    elif other and _read_subscription(other).get("status") not in _SUB_RUNS:
+        other = None
+    if sales.invoice_runs(tenant):
+        other = other or "årlig faktura"
+    if agreement:
+        status = vipps.get_agreement(agreement).get("status")
+        if status in ("STOPPED", "EXPIRED"):
+            ended = agreement
+        elif status == "ACTIVE":
+            other = other or f"Vipps-avtalen {agreement}"
+        else:  # ten minutes at most, and then we know which of them it is
+            raise RuntimeError("a Vipps agreement is waiting")
+    if other:
         _tell_us("To abonnementer på samme konto", f"Konto {tid} har både {other} og {sub['id']} i Stripe. "
                  "Stopp og refunder ett av dem.")
         return False
-    agreement = tenant.get("vipps_agreement_id")
-    if agreement and vipps.get_agreement(agreement).get("status") == "ACTIVE":
-        _tell_us("To abonnementer på samme konto", f"Konto {tid} har både Vipps-avtalen {agreement} og {sub['id']} "
-                 "i Stripe. Stopp og refunder ett av dem.")
-        return False
-    store.complete_card_sale(tid, plan, sub["customer"], sub["id"], _stripe_sub_ends(sub))
+    if not store.complete_card_sale(tid, plan, sub["customer"], sub["id"], _stripe_sub_ends(sub), ended):
+        raise RuntimeError("the account changed")  # Stripe sends the event again
     _account_follows_sale(tid, brands.TRACKLESS if (sub.get("metadata") or {}).get("market") else brands.SPORLOS)
     return True
 
@@ -2718,32 +2765,24 @@ def _stripe_sub_ends(obj: dict) -> str | None:
     return datetime.fromtimestamp(int(ts), tz=timezone.utc).date().isoformat()
 
 
-def _apply_stripe_subscription(tid: int, obj: dict) -> None:
-    """Mirror a Stripe subscription onto the tenant: the plan follows the price (changed in
-    the customer portal), a scheduled cancellation shows as an end date, and an ended
-    subscription cancels the plan. A stale event for an older subscription is ignored."""
+def _apply_stripe_subscription(tid: int, sub: dict) -> None:
+    """Mirror the account's own Stripe subscription, as Stripe has it now: the plan follows the
+    price (changed in the customer portal), a scheduled cancellation shows as an end date, and an
+    ended subscription cancels the plan. Every write names the subscription, so one that is
+    not the account's (or no longer is) changes nothing."""
     tenant = store.get_tenant(tid) or {}
-    current = tenant.get("stripe_subscription_id")
-    if current and obj.get("id") and obj["id"] != current:
+    pays_otherwise = sales.invoice_runs(tenant) or (  # accounts from before app/sales.py can have two
+        tenant.get("vipps_agreement_id") and not tenant.get("vipps_pending_plan"))
+    if sub.get("status") == "canceled":
+        store.end_card_subscription(tid, sub["id"], keep_plan=bool(pays_otherwise))
+    if sub.get("status") not in _SUB_RUNS or pays_otherwise:
         return
-    if _running_subscription(tenant) == "vipps" and not tenant.get("vipps_pending_plan"):
-        return  # an ended card subscription must not take the plan from someone who pays with Vipps
-    if not current and tenant.get("invoice_details") and tenant.get("plan") in _PAID_PLANS:
-        return
-    if obj.get("status") == "canceled":
-        store.set_tenant_plan(tid, "cancelled")
-        store.set_plan_ends_at(tid, None)
-        return
-    if obj.get("status") not in _SUB_RUNS:
-        return
-    items = ((obj.get("items") or {}).get("data") or [])
+    items = ((sub.get("items") or {}).get("data") or [])
     price = (items[0].get("price") or {}) if items else {}
     plan = tb.plan_of_price(price, STRIPE_PRICES)
-    if plan:
-        store.set_tenant_plan(tid, plan)
-    elif price:
+    if price and not plan:
         log.warning("stripe: unknown price %s, tenant %s keeps its plan", price.get("id"), tid)
-    store.set_plan_ends_at(tid, _stripe_sub_ends(obj))
+    store.follow_card_subscription(tid, sub["id"], plan, _stripe_sub_ends(sub))
 
 
 def _sync_stripe_subscription(tenant: dict) -> dict:
@@ -2753,11 +2792,11 @@ def _sync_stripe_subscription(tenant: dict) -> dict:
     if not (stripe and sub_id and tenant.get("id")):
         return tenant
     try:
-        obj = tb.plain(stripe.Subscription.retrieve(sub_id))
+        with sales.lock(tenant["id"]):
+            _apply_stripe_subscription(tenant["id"], tb.plain(stripe.Subscription.retrieve(sub_id)))
     except Exception as e:
         log.warning("stripe sync: %s", type(e).__name__)
         return tenant
-    _apply_stripe_subscription(tenant["id"], obj)
     return store.get_tenant(tenant["id"]) or tenant
 
 
@@ -2807,10 +2846,16 @@ def vipps_start(request):
     # agreement that is live at Vipps (it would keep running, untracked by the nightly sweep).
     # This is a plain GET, so it can also be reached by a stale tab or a link.
     try:
-        with sales.only_sale(user["tid"], stripe, method="vipps"):
+        with sales.only_sale(user["tid"], stripe, method="vipps") as way:
             ag = vipps.create_agreement(plan, _base())
-            store.set_vipps_pending(user["tid"], ag["agreementId"], plan)
+            if not store.set_vipps_pending(user["tid"], ag["agreementId"], plan, way.ended_vipps):
+                raise RuntimeError("the account changed")  # nobody has seen the new agreement
     except sales.Refused as e:
+        waiting = (e.agreement or {}).get("vippsConfirmationUrl") or ""
+        if waiting.startswith("https://") and e.agreement.get("productName") == vipps.plan_name(plan):
+            # The same purchase started twice (a second tab, or back and again): go on with the
+            # first. Vipps gives its address for as long as it is waiting.
+            return RedirectResponse(waiting, status_code=303)
         if e.reason == sales.RUNNING and not e.subscription and brands.current() is not brands.TRACKLESS:
             return RedirectResponse("/app?vipps=ok", status_code=302)
         return _sale_refused(request, user, e, "/app?vipps=feil")
@@ -2830,17 +2875,19 @@ async def vipps_return(request):
     pending = tenant.get("vipps_pending_plan")
     if not (vipps.configured() and agid and pending):
         return RedirectResponse("/app", status_code=302)
-    status = ""
+    status, agreement = "", {}
     for _ in range(6):
         try:
-            status = vipps.get_agreement(agid).get("status", "")
+            agreement = vipps.get_agreement(agid)
         except Exception:
-            status = ""
+            agreement = {}
+        status = agreement.get("status", "")
         if status in ("ACTIVE", "STOPPED", "EXPIRED"):
             break
         await asyncio.sleep(1)
-    if status == "ACTIVE":
-        store.activate_vipps(user["tid"], pending, vipps.next_month(date.today()).isoformat())
+    if vipps.was_approved(agreement):
+        if not store.activate_vipps(user["tid"], agid, pending, vipps.next_month(date.today()).isoformat()):
+            return RedirectResponse("/app?vipps=ok", status_code=302)  # another visit, or the nightly job, did it
         _account_follows_sale(user["tid"], brands.current())
         if pending in pricing.PLAN_ORE:  # active at Vipps = the first charge went through
             return _track_redirect(
@@ -2848,7 +2895,7 @@ async def vipps_return(request):
                 "/app?vipps=ok")
         return RedirectResponse("/app?vipps=ok", status_code=302)
     if status in ("STOPPED", "EXPIRED"):
-        store.clear_vipps(user["tid"])
+        store.drop_vipps_draft(user["tid"], agid)
         return RedirectResponse("/app?vipps=avbrutt", status_code=302)
     return RedirectResponse("/app?vipps=venter", status_code=302)
 
@@ -3070,7 +3117,16 @@ def _change_details(tid: int, sub_id: str, buyer: vat.Buyer, d: vat.Decision) ->
     """Under the account's lock, so two tabs cannot leave the VAT of one and the address of the
     other."""
     with sales.lock(tid):
-        tb.change_details(stripe, sub_id, buyer, d, tid=tid, footer=_invoice_footer(), norwegian_rate=STRIPE_TAX_RATE)
+        try:
+            tb.change_details(stripe, sub_id, buyer, d, tid=tid, footer=_invoice_footer(),
+                              norwegian_rate=STRIPE_TAX_RATE)
+        except tb.HalfChanged:
+            _tell_us("Momsen til en Trackless-kunde kan være halvveis endret",
+                     f"Konto {tid} byttet firmaopplysninger, og Stripe stoppet midt i. Se på abonnement {sub_id} og kunden "
+                     f"i Stripe før neste faktura.\n\nSlik skal det være: land {d.country}, momssats {d.rate} %, "
+                     f"tax_exempt {'reverse' if d.kind == vat.REVERSE else 'none'}, "
+                     f"momsnummer {d.vat_id or 'ingen'}.\n\nKunden kan også lagre en gang til på siden.")
+            raise
 
 
 async def trackless_details(request):
@@ -3115,6 +3171,10 @@ async def trackless_details(request):
         return _trackless_message(
             request, "Your next invoice is being made", "The details cannot change right now, and nothing is saved. "
             f"Try again in an hour, or write to {_mail_link()}.", 409)
+    except tb.HalfChanged:
+        return _trackless_message(
+            request, "Not everything was saved", "We have been told, and check your details before your next invoice. You can "
+            f"also try again in a moment, or write to {_mail_link()}.", 503)
     except (tb.BillingError, sales.Refused):
         return _trackless_message(request, *failed)
     return _trackless_message(request, "The details are saved", "They apply from your next invoice.")
@@ -3171,8 +3231,9 @@ def _invoice_form(request, plan: str, tenant: dict, me: dict, err: str = "", f=N
 
 
 def _start_invoice_plan(tid: int, plan: str, details: dict, through: str) -> None:
-    with sales.only_sale(tid, stripe, method="invoice"):
-        store.set_invoice_billing(tid, plan, details, through)
+    with sales.only_sale(tid, stripe, method="invoice") as way:
+        if not store.set_invoice_billing(tid, plan, details, through, way.ended_vipps):
+            raise sales.Refused(sales.UNKNOWN)  # the account changed meanwhile
         _account_follows_sale(tid, brands.current())
 
 
@@ -3193,9 +3254,6 @@ async def betal_faktura(request):
     plan = str(f.get("plan") or "")
     if plan not in pricing.PLAN_ORE:
         return RedirectResponse("/app", status_code=302)
-    if _running_subscription(tenant) in ("stripe", "vipps"):
-        return _invoice_form(request, plan, tenant, me,
-                             _t('bill.invoice.err_running', a=brands.current().contact_email), f)
     if not me.get("email_verified"):  # same gate as inviting: we mail an address the customer types
         return _invoice_form(request, plan, tenant, me,
                              _t('bill.invoice.err_unverified'), f)
@@ -3240,6 +3298,9 @@ async def betal_faktura(request):
             f"Beløp: {pricing.kr(ore)} kr + mva {pricing.kr(pricing.vat(ore))} kr = "
             f"{pricing.kr(pricing.incl(ore))} kr. Forfall 14 dager."
             + ("\nSendes som EHF." if details["ehf"] else "")
+            + ("\nNB: kontoen har allerede en faktura som løper til "
+               f"{str(tenant.get('invoice_paid_through'))[:10]}. Krediter den, eller trekk den fra."
+               if sales.invoice_runs(tenant) else "")
             + (f"\nBestilt på {brands.current().domain}: fakturaen skal være på engelsk."
                if i18n.english() else ""),
         )
@@ -3442,15 +3503,17 @@ def _running_subscription(tenant: dict) -> str:
     the customer's behalf, since nothing in this flow may touch money."""
     if tenant.get("vipps_pending_plan"):
         return "vipps"
-    if tenant.get("plan") in _PAID_PLANS and tenant.get("invoice_details"):
-        return "invoice"
     if tenant.get("plan") in _PAID_PLANS:
         # Vipps first: accounts that went from card to Vipps before 2026-12 still have the id of
         # the ended card subscription. A completed card sale always removes the Vipps agreement.
         if tenant.get("vipps_agreement_id"):
             return "vipps"
+        # Then card, and invoice last: the details of an old invoice are kept, while an invoice
+        # order always removes the other two.
         if tenant.get("stripe_subscription_id"):
             return "stripe"
+        if tenant.get("invoice_details"):
+            return "invoice"
     return ""
 
 
@@ -6692,7 +6755,7 @@ def dashboard(request):
                 )
             elif by_card:
                 portal = _t("app.plan.manage")
-                if brands.current() is brands.TRACKLESS:
+                if brands.current() is brands.TRACKLESS and tenant.get("stripe_subscription_id"):
                     portal += ' · <a href="/betal/details" style="color:var(--info)">Company and VAT details</a>'
             elif tenant.get("invoice_details") and not by_vipps:
                 through = escape(_iso_date(tenant.get("invoice_paid_through")))

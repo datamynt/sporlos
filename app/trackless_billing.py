@@ -41,7 +41,11 @@ class BillingError(Exception):
 
 
 class RenewalNow(BillingError):
-    """The next invoice is being made, so the VAT details must stand still."""
+    """The next invoice is being made, so the VAT details must stand still. Nothing is changed."""
+
+
+class HalfChanged(BillingError):
+    """Some of the new details may be in Stripe and some not. A person must look at it."""
 
 
 # Found once per process: price id, tax rate id and portal configuration id.
@@ -68,6 +72,18 @@ def rows(listing) -> list[dict]:
     """Every object in a Stripe list, as dicts."""
     found = listing.auto_paging_iter() if hasattr(listing, "auto_paging_iter") else plain(listing).get("data")
     return [plain(x) for x in found or []]
+
+
+def is_missing(e: Exception) -> bool:
+    """Stripe answered that there is no such object (it did answer, so it is not a failure)."""
+    return getattr(e, "code", None) == "resource_missing"
+
+
+def was_paid(stripe, sub_id: str) -> bool:
+    """Has money (or a coupon for all of it) ever been received for this subscription? Its status
+    does not say: with a delayed payment method a subscription is active while its first
+    payment is still being processed, and past_due when that fails."""
+    return bool(rows(stripe.Invoice.list(subscription=sub_id, status="paid", limit=1)))
 
 
 def market_of(customer) -> str:
@@ -191,11 +207,14 @@ def _customer(stripe, old: str | None, buyer: vat.Buyer, d: vat.Decision, *, mar
 
 
 def _no_draft(stripe, cust: str) -> None:
-    """Stripe makes a renewal invoice as a draft about an hour before it is final. The draft has
+    """Only drafts that become final by themselves count (`auto_advance`). Stripe turns that off
+    on the drafts of a subscription that is cancelled, and they stay as drafts for ever.
+
+    Stripe makes a renewal invoice as a draft about an hour before it is final. The draft has
     its tax rates already but takes name, address and `tax_exempt` from the customer when it
     becomes final, so a change in that hour gives an invoice with the VAT of one country and the
     address of another."""
-    if rows(stripe.Invoice.list(customer=cust, status="draft", limit=1)):
+    if any(x.get("auto_advance") for x in rows(stripe.Invoice.list(customer=cust, status="draft", limit=100))):
         raise RenewalNow("draft invoice")
 
 
@@ -238,6 +257,11 @@ def start_checkout(stripe, way, *, plan: str, buyer: vat.Buyer, decision: vat.De
             subscription_data=sub,
             # The charge must be in the currency and amount we showed, whatever the Dashboard says.
             adaptive_pricing={"enabled": False},
+            # Cards only (with Apple Pay and Google Pay, which are cards). A bank debit is settled days
+            # later. Stripe removed `payment_method_types` in API version 2026-09-30, and this is
+            # what took its place: https://docs.stripe.com/changelog/endive/2026-09-30/
+            # remove-payment-method-types-checkout-sessions
+            allowed_payment_method_types=["card"],
             # Sporløs and Trackless share one Stripe account. This is the name at the top of the
             # page only: receipts, terms and invoices show the account's business name.
             branding_settings={"display_name": brands.TRACKLESS.name},
@@ -285,25 +309,40 @@ def change_details(stripe, sub_id: str, buyer: vat.Buyer, d: vat.Decision, *, ti
                    norwegian_rate: str | None) -> None:
     """New details and the VAT that follows from them, from the next invoice.
 
-    Both places that hold the VAT treatment are written every time: `tax_exempt` on the
-    customer and `default_tax_rates` on the subscription (an empty string clears it). The
-    order is chosen so that a failure half way never leaves an invoice without VAT that
-    should have it. It can leave one with too much, so a failure is tried once more at once.
-    Refused with RenewalNow while the next invoice is being made."""
+    An invoice has VAT when the customer is not exempt AND the subscription has a rate. The two
+    sit on different objects, so they cannot change in one call, and a stop between the calls
+    leaves this:
+
+      * VAT to no VAT: the customer goes first. The invoice has the new address, and either no VAT
+        (reverse charge) or, for a country outside the EU, still the old VAT: too much, never
+        too little.
+      * no VAT, or another rate, to VAT: the subscription goes first. The invoice has the new VAT with
+        the old address, except when the old treatment was reverse charge.
+      * reverse charge to VAT: no order is safe. Whichever goes first, the invoice has 0 % until the
+        second call. With the subscription first it is at least the old invoice in full (old
+        address, number and "Reverse charge"), as if nothing had been changed.
+
+    So a failure is tried once more at once, and if something may have been written and not
+    everything was, HalfChanged is raised and a person is told. That includes a second try that
+    is stopped because the next invoice is being made. RenewalNow means that nothing was written."""
     if not d.ok:
         raise BillingError(d.reason)
+    written: list[bool] = []  # not empty from the first call that changes something
     for last in (False, True):
         try:
-            return _change(stripe, sub_id, buyer, d, tid, footer, norwegian_rate)
-        except BillingError:
-            raise
+            return _change(stripe, sub_id, buyer, d, tid, footer, norwegian_rate, written)
         except Exception as e:
-            forget()
-            if last:
+            why = f"{type(e).__name__} {e}" if isinstance(e, BillingError) else type(e).__name__
+            if written and (last or isinstance(e, BillingError)):
                 log.critical("stripe details: %s for %s, the VAT may be half changed: check the customer and "
-                             "the subscription before the next invoice", type(e).__name__, sub_id)
-                raise BillingError(type(e).__name__) from e
-            log.warning("stripe details: %s for %s, trying again", type(e).__name__, sub_id)
+                             "the subscription before the next invoice", why, sub_id)
+                raise HalfChanged(why) from e
+            if isinstance(e, BillingError):
+                raise
+            forget()
+            log.warning("stripe details: %s for %s", why, sub_id)
+            if last:
+                raise BillingError(why) from e
             time.sleep(0.5)
 
 
@@ -311,7 +350,7 @@ _RENEWAL_MARGIN = 600  # seconds before the period ends: the draft may be made w
 
 
 def _change(stripe, sub_id: str, buyer: vat.Buyer, d: vat.Decision, tid: int, footer: str,
-            norwegian_rate: str | None) -> None:
+            norwegian_rate: str | None, written: list[bool]) -> None:
     sub = plain(stripe.Subscription.retrieve(sub_id))
     market = NOK if sub.get("currency") == "nok" else EUR
     if (market == NOK) != (d.kind == vat.NORWAY):
@@ -329,6 +368,7 @@ def _change(stripe, sub_id: str, buyer: vat.Buyer, d: vat.Decision, tid: int, fo
     def customer():
         stripe.Customer.modify(cust, **_customer_fields(buyer, d, market, tid, footer))
 
+    written.append(True)
     _update_customer(stripe, cust, d, *((subscription, customer) if rates else (customer, subscription)))
 
 

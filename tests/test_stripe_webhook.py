@@ -51,7 +51,7 @@ def _event(tid: int) -> str:
     return json.dumps({
         "id": "evt_1", "object": "event", "type": "checkout.session.completed",
         "data": {"object": {"client_reference_id": str(tid), "metadata": {"plan": "pro"},
-                            "customer": "cus_x", "subscription": "sub_x"}},
+                            "customer": "cus_x", "subscription": "sub_x", "payment_status": "paid"}},
     })
 
 

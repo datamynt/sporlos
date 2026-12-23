@@ -67,12 +67,14 @@ _OUTSIDE_VAT_AREA = {
     "FI": r"22\d{3}",                          # Aland
     "FR": r"97\d{3}|98\d{3}",                  # overseas, Monaco
     "GR": r"6308[67]",                         # Mount Athos
-    "IT": r"23030|23041|22061|4789\d",         # Livigno, Campione d'Italia, San Marino
+    "IT": r"23041|22061|4789\d",               # Livigno, Campione d'Italia, San Marino
     "NO": r"917\d|8099",                       # Svalbard, Jan Mayen: outside the Norwegian VAT area
 }
-# Campione d'Italia shared 22060 with Cabiate, Cucciago and other towns before it got 22061, and
-# old registers still give it. For that postcode the city decides.
-_OUTSIDE_BY_CITY = {("IT", "22060"): "campione"}
+# Until 2018 Livigno (with Trepalle) had 23030, which Chiuro, Valdisotto, Valfurva and other towns
+# still have. Campione d'Italia shared 22060 with Cabiate, Cucciago and others before it got 22061.
+# Old registers still give the old codes, so for those two the city decides.
+# The other codes above were gone through on 2026-12-23: each belongs to the area alone.
+_OUTSIDE_BY_CITY = {("IT", "22060"): r"campione", ("IT", "23030"): r"livigno|trepalle"}
 # Postcodes in the EU VAT area with a standard rate of their own. The reverse charge is the
 # same there, but without a VAT number the national rate would be wrong.
 _OWN_RATE = {
@@ -268,7 +270,7 @@ def decide(country: str, postcode: str, raw_vat_id: str, on: date,
     if country in _POSTCODES and not re.fullmatch(_POSTCODES[country], code):
         return no("postcode")
     outside = _OUTSIDE_BY_CITY.get((country, code))
-    if re.fullmatch(_OUTSIDE_VAT_AREA.get(country, r"(?!)"), code) or (outside and outside in city.lower()):
+    if re.fullmatch(_OUTSIDE_VAT_AREA.get(country, r"(?!)"), code) or (outside and re.search(outside, city.lower())):
         return no("territory")
 
     typed = bool(re.sub(r"[\s.\-/]", "", raw_vat_id or ""))

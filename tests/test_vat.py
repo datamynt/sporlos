@@ -109,12 +109,14 @@ class DecisionTableTest(unittest.TestCase):
             for number in ("", "ESB12345678" if c == "ES" else ""):
                 self.check(c, code, number, FROM, YES, vat.REFUSED, reason="territory")
 
-    def test_campione_shares_its_old_postcode_with_other_towns(self):
+    def test_postcodes_shared_with_other_towns_are_decided_by_the_city(self):
         for city, kind in (("Cabiate", vat.OSS), ("Figino Serenza", vat.OSS), ("", vat.OSS),
                            ("Campione d'Italia", vat.REFUSED), ("CAMPIONE D’ITALIA", vat.REFUSED)):
             self.assertEqual(vat.decide("IT", "22060", "", FROM, city=city).kind, kind, city)
         with mock.patch.object(vat, "today", lambda: FROM):  # the form passes the city on
             self.assertEqual(vat.Buyer("A", "Via 1", "22060", "Campione", "", "IT", "").assess().reason, "territory")
+        for city, kind in (("Chiuro", vat.OSS), ("Valdisotto", vat.OSS), ("LIVIGNO", vat.REFUSED), ("Trepalle", vat.REFUSED)):
+            self.assertEqual(vat.decide("IT", "23030", "", FROM, city=city).kind, kind, city)
         self.check("NO", "9180", "", FROM, None, vat.NORWAY, "25")  # Skjervøy, on the mainland
 
     def test_regions_with_their_own_rate_need_a_number(self):

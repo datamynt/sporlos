@@ -287,7 +287,7 @@ class CancelClockTest(Base):
 
     def test_vipps_stop_stamps_the_clock(self):
         tid = account(plan="vekst", vipps_agreement_id="agr-2")
-        store.clear_vipps(tid, new_plan="cancelled")
+        store.end_vipps(tid, "agr-2")
         with store._cursor() as cur:
             cur.execute(f"SELECT cancelled_at FROM tenants WHERE id = {P}", (tid,))
             self.assertTrue(cur.fetchone()["cancelled_at"])
