@@ -30,10 +30,15 @@ E-mail: <a href="mailto:{email}">{email}</a></p>
 <h2>2. The service and prices</h2>
 <p>Trackless is privacy-friendly web analytics. The plans and prices are listed on the
 <a href="/#pricing">front page</a>, excluding VAT.</p>
-<p><b>VAT:</b> customers in Norway pay 25% Norwegian VAT on top of the price. We do not add Norwegian VAT
-for customers outside Norway. You are responsible for any VAT or similar tax that your own country requires
-the buyer to report. We need your business name and address, and your VAT number if you have one,
-to issue a correct invoice.</p>
+<p><b>VAT</b> depends on where your business is:</p>
+<ul>
+<li><b>Norway:</b> we add 25% Norwegian VAT.</li>
+<li><b>EU, with a valid VAT number:</b> we add no VAT. You report it yourself in your own country (reverse charge).</li>
+<li><b>EU, without a VAT number:</b> we add the VAT of your country and pay it there for you.</li>
+<li><b>Other countries:</b> we add no Norwegian VAT. If your country requires the buyer to report VAT or a similar
+tax, you are responsible for that. Businesses in the United Kingdom need a VAT number to buy a plan.</li>
+</ul>
+<p>We need your business name and address to issue a correct invoice.</p>
 
 <h2>3. The agreement</h2>
 <p>The agreement is binding when you have created an account and accepted these terms. A paid subscription
