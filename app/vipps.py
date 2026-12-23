@@ -19,6 +19,7 @@ re-kjøringer av cron trygge — samme måned kan aldri trekkes dobbelt.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import os
 import time
 import uuid
@@ -27,6 +28,8 @@ import httpx
 
 from app import brand as brands
 from app import i18n, pricing
+
+log = logging.getLogger("sporlos")
 
 VIPPS_MODE = os.environ.get("VIPPS_MODE", "test").lower()
 
@@ -135,6 +138,43 @@ def get_agreement(agreement_id: str) -> dict:
     return r.json()
 
 
+GONE = "GONE"  # ours: Vipps has no such agreement
+ENDED = ("STOPPED", "EXPIRED", GONE)
+
+
+def agreement_or_gone(agreement_id: str) -> dict:
+    """get_agreement for the start of a new sale, where an agreement that Vipps does not have must
+    not stand in the way for ever. Only Vipps' own answer about this agreement counts: a 404 with
+    the documented problem type. Anything else is raised, also a 404 from a wrong address.
+
+    Wrong settings (another sales unit, or test instead of live) can give the same answer, so it
+    is logged, and nobody takes a paid plan away because of it: the nightly job uses get_agreement."""
+    try:
+        return get_agreement(agreement_id)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code != 404 or not str(e.request.url).endswith(f"/agreements/{agreement_id}"):
+            raise
+        try:
+            problem = str(e.response.json().get("type"))
+        except (ValueError, AttributeError):
+            problem = ""
+        if not problem.endswith("resource-not-found"):
+            raise
+        log.critical("vipps: no agreement %s, it counts as ended for a new sale. If more accounts get this, check "
+                     "VIPPS_MODE and VIPPS_MSN", agreement_id)
+        return {"status": GONE}
+
+
+def was_approved(agreement: dict) -> bool:
+    """Active, or stopped after it was: the first month is paid either way, since an agreement with
+    an initial charge only becomes active when that charge goes through. STOPPED alone does not
+    say, it is also the status of one the buyer declined."""
+    if agreement.get("status") == "STOPPED":
+        return bool(agreement.get("start")) or any(
+            e.get("event") == "ACTIVATE" for e in agreement.get("history") or [])
+    return agreement.get("status") == "ACTIVE"
+
+
 def stop_agreement(agreement_id: str) -> None:
     r = httpx.patch(
         f"{BASE}/recurring/v3/agreements/{agreement_id}",
@@ -196,25 +236,35 @@ def sweep() -> tuple[str, int]:
     for t in store.vipps_tenants():
         agid = t["vipps_agreement_id"]
         try:
-            status = get_agreement(agid).get("status", "")
+            agreement = get_agreement(agid)
+            status = agreement.get("status", "")
         except Exception as e:
             print(f"  tenant {t['id']}: klarte ikke hente avtale {agid}: {e}")
             failed += 1
             continue
         if t["vipps_pending_plan"]:
-            if status == "ACTIVE":
-                store.activate_vipps(
-                    t["id"], t["vipps_pending_plan"], next_month(today).isoformat()
-                )
+            if was_approved(agreement):
+                if not store.activate_vipps(
+                    t["id"], agid, t["vipps_pending_plan"], next_month(today).isoformat()
+                ):
+                    continue  # the buyer came back and was faster
+                # The account belongs to the front it bought on last. The name in the agreement
+                # says which (see plan_name): nobody came back to tell us.
+                bought_on = str(agreement.get("productName") or "")
+                front = brands.TRACKLESS if bought_on.startswith(brands.TRACKLESS.name) else brands.SPORLOS
+                if brands.by_slug(store.tenant_brand(t["id"])) is not front:
+                    store.set_tenant_brand(t["id"], front.slug)
                 activated += 1
+                continue
             elif status in ("STOPPED", "EXPIRED"):
-                store.clear_vipps(t["id"])  # aldri aktivert — plan røres ikke
-            continue
-        if status == "STOPPED":
+                store.drop_vipps_draft(t["id"], agid)  # aldri aktivert — plan røres ikke
+            if status not in ("STOPPED", "EXPIRED"):
+                continue
+            # An earlier, stopped agreement may have paid for a period that ends today: go on.
+        if status in ("STOPPED", "EXPIRED"):
             due = str(t["vipps_charged_through"] or "")[:10]
             if not due or due <= today.isoformat():
-                store.clear_vipps(t["id"], new_plan="cancelled")
-                stopped += 1
+                stopped += store.end_vipps(t["id"], agid)
             continue
         if status != "ACTIVE" or t["plan"] not in PLAN_ORE or not t["vipps_charged_through"]:
             continue
@@ -229,7 +279,7 @@ def sweep() -> tuple[str, int]:
                 print(f"  tenant {t['id']}: trekk feilet for {due}: {e}")
                 failed += 1
                 continue
-            store.set_vipps_charged_through(t["id"], next_month(due).isoformat())
+            store.set_vipps_charged_through(t["id"], agid, next_month(due).isoformat())
             charged += 1
     summary = f"vipps-sweep: {charged} trekk opprettet, {activated} aktivert, {stopped} avsluttet"
     if failed:

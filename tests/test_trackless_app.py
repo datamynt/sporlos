@@ -122,7 +122,8 @@ class TracklessAccountTest(_Norwegian):
 
     def test_both_languages_fill_the_same_placeholders(self):
         # A placeholder missing from one language drops a heading or a number without an error.
-        drops_on_purpose = {"bots.none", "site.no_visits"}  # the English sentence says «this period»
+        # The English sentence says «this period», and euro prices have no total: it depends on the country.
+        drops_on_purpose = {"bots.none", "site.no_visits", "app.price_incl"}
         for key, (no, en) in i18n_app.TEXT.items():
             if key not in drops_on_purpose:
                 with self.subTest(key=key):

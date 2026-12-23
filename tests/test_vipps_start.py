@@ -66,7 +66,7 @@ class VippsStartTest(unittest.TestCase):
     def test_live_agreement_is_not_replaced(self):
         tid, c = account("aktiv@example.no")
         store.set_vipps_pending(tid, "agr_live", "liten")
-        store.activate_vipps(tid, "liten", "2026-11-17")
+        store.activate_vipps(tid, "agr_live", "liten", "2026-11-17")
         STATUS["agr_live"] = "ACTIVE"
         r = c.get("/billing/vipps/start?plan=pro", follow_redirects=False)
         self.assertEqual(r.status_code, 302)
@@ -93,7 +93,7 @@ class VippsStartTest(unittest.TestCase):
     def test_status_lookup_failure_keeps_the_stored_agreement(self):
         tid, c = account("feil@example.no")
         store.set_vipps_pending(tid, "agr_x", "liten")
-        store.activate_vipps(tid, "liten", "2026-11-17")
+        store.activate_vipps(tid, "agr_x", "liten", "2026-11-17")
 
         def boom(agid):
             raise RuntimeError("vipps down")

@@ -32,10 +32,13 @@ _FLAG = re.compile(r"^_\w*_ready$")
 # In-memory state that must start empty in every file (name -> module).
 _CACHES = {
     "app.store": ("_site_cache", "_salt_cache"),
-    "app.main": ("_rate_counts", "_drop_counts"),
+    "app.main": ("_rate_counts", "_drop_counts", "_vat_checks"),
     "app.botcount": ("_buf",),
     "app.burst": ("_active", "_flagged"),
     "app.crawlers": ("_seen",),
+    "app.vat": ("_vies_cache",),
+    "app.sales": ("_locks",),
+    "app.trackless_billing": ("_prices", "_tax_rates", "_portals"),
 }
 
 

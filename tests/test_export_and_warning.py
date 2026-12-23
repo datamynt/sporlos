@@ -544,7 +544,8 @@ class WarningTest(unittest.TestCase):
             notify.send_deletion_warnings(enforce=True)
             self.assertIsNotNone(self._warned(tid), how)
             if how == "vipps":
-                store.activate_vipps(tid, "liten", "2026-12-01")
+                store.set_vipps_pending(tid, "agr_w", "liten")
+                store.activate_vipps(tid, "agr_w", "liten", "2026-12-01")
             else:
                 store.set_invoice_billing(tid, "liten", {"org": "1"}, "2027-10-01")
             self.assertIsNone(self._warned(tid), how)

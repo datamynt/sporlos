@@ -207,7 +207,7 @@ class AccountDeletionTest(unittest.TestCase):
             tid, _ = account(f"Betaler {n} AS", email)
             if "vipps" in kwargs:
                 store.set_vipps_pending(tid, kwargs["vipps"], kwargs["plan"])
-                store.activate_vipps(tid, kwargs["plan"], "2026-10-30")
+                store.activate_vipps(tid, kwargs["vipps"], kwargs["plan"], "2026-10-30")
             else:
                 store.set_tenant_plan(tid, kwargs["plan"], customer_id=kwargs["customer_id"], sub_id=kwargs["sub_id"])
             c = login(email)

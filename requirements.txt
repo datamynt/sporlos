@@ -8,5 +8,5 @@ itsdangerous==2.2.0
 python-multipart==0.0.32
 Authlib==1.9.1
 httpx==0.28.1
-stripe
+stripe==17.1.0
 bsv-sdk>=2.1.3

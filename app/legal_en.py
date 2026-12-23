@@ -111,6 +111,9 @@ visitors to trackless.digital.</p>
 <h2>1. Customers</h2>
 <p>When you create an account, we store your e-mail address, company name and a hash of your password. Our payment
 partners (Stripe and, in Norway, Vipps) handle the payment details. We do not store card numbers.</p>
+<p>When you buy a plan, you give us your company name, address and, if you have one, your VAT number. Stripe keeps
+them for your invoices. We check an EU VAT number with the European Commission’s register (VIES). If you pay in
+euro, we also note which country your card is from, as documentation for the VAT.</p>
 <p>If you invite a colleague, we store their e-mail address until the invitation is used or expires (up to 7
 days). If you connect a site to Google Search Console, we store the Google address you connected with and an
 encrypted access key until you disconnect.</p>

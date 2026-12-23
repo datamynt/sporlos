@@ -122,11 +122,11 @@ TEXT: dict[str, tuple[str, str]] = {
         "Skriv inn et domene (f.eks. dittdomene.no).",
         "Enter a domain (e.g. yourdomain.com)."),
     "app.err_dup": ("Du har allerede lagt til dette nettstedet.", "You have already added this site."),
-    "app.price_month": ("{price} kr/mnd", "{price} NOK/month"),
-    "app.price_incl": ("{total} kr inkl. mva · {what}", "{total} NOK incl. VAT · {what}"),
+    "app.price_month": ("{price} kr/mnd", "{price}/month"),
+    "app.price_incl": ("{total} kr inkl. mva · {what}", "excl. VAT · {what}"),
     "app.choose_plan": (
         "<div class=card><b>Velg plan</b><p class=fine style=\"margin:.2rem 0 .7rem\">Priser eks. mva. Du velger kort, Vipps eller årlig faktura (2 måneder gratis) på neste side.</p>",
-        "<div class=card><b>Choose a plan</b><p class=fine style=\"margin:.2rem 0 .7rem\">Prices excl. VAT. On the next page you can pay by card, Vipps or, for Norwegian companies, annual invoice (2 months free).</p>"),
+        "<div class=card><b>Choose a plan</b><p class=fine style=\"margin:.2rem 0 .7rem\">Prices excl. VAT. Your country decides the VAT, and you see the total before you pay. Companies in Norway pay in NOK, by card, Vipps or annual invoice (2 months free).</p>"),
     "app.all_plans": (
         "<p class=fine style=\"margin:.7rem 0 0\">Alle planer har alle funksjoner, også forseglede, verifiserbare tall. Byrå, fra {n} nettsteder, har pris etter avtale: <a href=\"mailto:post@sporlos.no?subject=Byr%C3%A5-avtale\">ta kontakt</a>.</p></div>",
         "<p class=fine style=\"margin:.7rem 0 0\">All plans have all features, including sealed, verifiable numbers. Agency, from {n} sites, is priced by agreement: <a href=\"mailto:post@sporlos.no?subject=Agency%20agreement\">contact us</a>.</p></div>"),
@@ -195,6 +195,9 @@ TEXT: dict[str, tuple[str, str]] = {
     "app.vipps.waiting": (
         "<p style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Venter på bekreftelse fra Vipps — oppdater siden om et øyeblikk.</p>",
         "<p style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Waiting for confirmation from Vipps. Reload the page in a moment.</p>"),
+    "app.vipps.busy": (
+        "<p style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">En Vipps-betaling venter på svar. Avslå den i Vipps-appen, eller vent i opptil ti minutter til den går ut. Deretter kan du velge kort eller en annen betalingsmåte på nytt.</p>",
+        "<p style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">A Vipps payment is waiting for an answer. Decline it in the Vipps app, or wait up to ten minutes until it ends. Then you can choose card or another way to pay again.</p>"),
     "app.vipps.aborted": (
         "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Vipps-betalingen ble avbrutt — ingenting er trukket.</p>",
         "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">The Vipps payment was cancelled. Nothing is charged.</p>"),
@@ -726,7 +729,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "plan.liten": ("Liten", "Small"),
     "plan.vekst": ("Vekst", "Growth"),
     "plan.pro": ("Pro", "Pro"),
-    "plan.label": ("{name} · {price} kr/mnd eks. mva", "{name} · {price} NOK/month excl. VAT"),
+    "plan.label": ("{name} · {price} kr/mnd eks. mva", "{name} · {price}/month excl. VAT"),
     "plan.what.liten": ("10 000 visninger, 1 nettsted", "10,000 page views, 1 site"),
     "plan.what.vekst": ("100 000 visninger, 10 nettsteder", "100,000 page views, 10 sites"),
     "plan.what.pro": ("1 mill. visninger, 15 nettsteder", "1 million page views, 15 sites"),
