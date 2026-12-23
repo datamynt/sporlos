@@ -161,7 +161,7 @@ def readme_text(scope: str, label: str, now: datetime, site_folders: dict[str, s
         "can show yourself that the numbers have not been changed after the anchoring. The proof for one",
         "day can be downloaded from the dashboard.",
         "",
-        "Questions about the data? Write to post@sporlos.no.",
+        "Questions about the data? Write to post@trackless.digital.",
         "",
     ]
     return "\n".join(lines)

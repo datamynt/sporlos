@@ -215,12 +215,20 @@ class TwoFrontsTest(unittest.TestCase):
         with brand.use(brand.SPORLOS):
             self.assertIn("; ", summary._notes_phrase(notes))
 
-    def test_mail_sender_name_follows_the_front(self):
+    def test_mail_sender_follows_the_front(self):
         os.environ["MAIL_FROM"] = "Sporløs <post@example.no>"
         with brand.use(brand.SPORLOS):
             self.assertEqual(mailer._sender(), mailer._from())
         with brand.use(brand.TRACKLESS):
-            self.assertEqual(mailer._sender(), "Trackless <post@example.no>")
+            self.assertEqual(mailer._sender(), "Trackless <post@trackless.digital>")
+
+    def test_english_texts_never_send_people_to_the_norwegian_mailbox(self):
+        self.assertEqual(brand.TRACKLESS.contact_email, "post@trackless.digital")
+        from app import export_en
+        for key, en in {**i18n.EN, **{k: v[1] for k, v in i18n_app.TEXT.items()}}.items():
+            self.assertNotIn("post@sporlos.no", str(en), key)
+        with open(export_en.__file__, encoding="utf-8") as f:
+            self.assertNotIn("post@sporlos.no", f.read())
 
 
 if __name__ == "__main__":

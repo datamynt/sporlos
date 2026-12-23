@@ -38,15 +38,13 @@ SPORLOS = Brand(
     contact_email="post@sporlos.no",
 )
 
-# The mailbox on trackless.digital is not set up yet, so both fronts share the
-# working address until DNS mail for the new domain exists.
 TRACKLESS = Brand(
     slug="trackless",
     name="Trackless",
     domain="trackless.digital",
     lang="en",
     og_locale="en_US",
-    contact_email="post@sporlos.no",
+    contact_email="post@trackless.digital",
 )
 
 BRANDS_BY_HOST = {

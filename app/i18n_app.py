@@ -43,13 +43,13 @@ TEXT: dict[str, tuple[str, str]] = {
         "<p class=fine>Only {a}, who created the account, can delete it.</p>"),
     "account.delete.stripe": (
         "Du har et aktivt abonnement. Si det opp under <a href=\"/billing/portal\" style=\"color:inherit\">Administrer abonnement</a> først. Kontoen kan slettes når den betalte perioden er ute. Haster det, skriv til post@sporlos.no.",
-        "You have an active subscription. Cancel it under <a href=\"/billing/portal\" style=\"color:inherit\">Manage subscription</a> first. The account can be deleted when the paid period is over. If it is urgent, write to post@sporlos.no."),
+        "You have an active subscription. Cancel it under <a href=\"/billing/portal\" style=\"color:inherit\">Manage subscription</a> first. The account can be deleted when the paid period is over. If it is urgent, write to post@trackless.digital."),
     "account.delete.vipps": (
         "<div style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Du betaler med Vipps. Avslutt avtalen først, i Vipps-appen eller her: <form method=post action=\"/billing/vipps/avslutt\" style=\"display:inline\"><button style=\"background:none;border:0;padding:0;color:inherit;cursor:pointer;font:inherit;text-decoration:underline\">Avslutt abonnement</button></form>. Kontoen kan slettes når den betalte perioden er ute. Haster det, skriv til post@sporlos.no.</div>",
-        "<div style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">You pay with Vipps. End the agreement first, in the Vipps app or here: <form method=post action=\"/billing/vipps/avslutt\" style=\"display:inline\"><button style=\"background:none;border:0;padding:0;color:inherit;cursor:pointer;font:inherit;text-decoration:underline\">Cancel subscription</button></form>. The account can be deleted when the paid period is over. If it is urgent, write to post@sporlos.no.</div>"),
+        "<div style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">You pay with Vipps. End the agreement first, in the Vipps app or here: <form method=post action=\"/billing/vipps/avslutt\" style=\"display:inline\"><button style=\"background:none;border:0;padding:0;color:inherit;cursor:pointer;font:inherit;text-decoration:underline\">Cancel subscription</button></form>. The account can be deleted when the paid period is over. If it is urgent, write to post@trackless.digital.</div>"),
     "account.delete.invoice": (
         "Du betaler med årlig faktura. Skriv til post@sporlos.no, så avslutter vi avtalen og sletter kontoen for deg.",
-        "You pay by annual invoice. Write to post@sporlos.no and we will end the agreement and delete the account for you."),
+        "You pay by annual invoice. Write to post@trackless.digital and we will end the agreement and delete the account for you."),
     "account.delete.login_again": ("Logg inn på nytt med ", "Log in again with "),
     "account.delete.sso_only": (
         "<p class=fine>Du logger inn med Google eller Microsoft, så vi har ikke noe passord å spørre om. Logg inn på nytt for å bekrefte at det er deg. Da kan du slette kontoen de neste 10 minuttene.</p>",
@@ -129,7 +129,7 @@ TEXT: dict[str, tuple[str, str]] = {
         "<div class=card><b>Choose a plan</b><p class=fine style=\"margin:.2rem 0 .7rem\">Prices excl. VAT. Your country decides the VAT, and you see the total before you pay. Companies in Norway pay in NOK, by card, Vipps or annual invoice (2 months free).</p>"),
     "app.all_plans": (
         "<p class=fine style=\"margin:.7rem 0 0\">Alle planer har alle funksjoner, også forseglede, verifiserbare tall. Byrå, fra {n} nettsteder, har pris etter avtale: <a href=\"mailto:post@sporlos.no?subject=Byr%C3%A5-avtale\">ta kontakt</a>.</p></div>",
-        "<p class=fine style=\"margin:.7rem 0 0\">All plans have all features, including sealed, verifiable numbers. Agency, from {n} sites, is priced by agreement: <a href=\"mailto:post@sporlos.no?subject=Agency%20agreement\">contact us</a>.</p></div>"),
+        "<p class=fine style=\"margin:.7rem 0 0\">All plans have all features, including sealed, verifiable numbers. Agency, from {n} sites, is priced by agreement: <a href=\"mailto:post@trackless.digital?subject=Agency%20agreement\">contact us</a>.</p></div>"),
     "app.new_key": (
         "<p style=\"background:var(--ok-bg);color:var(--ok-ink);padding:.6rem .8rem;border-radius:7px;font-size:.85rem;word-break:break-all\"><b>Ny nøkkel — kopier den nå, den vises ikke igjen:</b><br><code>{a}</code></p>",
         "<p style=\"background:var(--ok-bg);color:var(--ok-ink);padding:.6rem .8rem;border-radius:7px;font-size:.85rem;word-break:break-all\"><b>New key. Copy it now, it is not shown again:</b><br><code>{a}</code></p>"),
@@ -158,7 +158,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "app.dpa_accept": ("Godta versjon {version}", "Accept version {version}"),
     "app.dpa_card": (
         "<div class=card><b>Databehandleravtale</b><p class=fine style=\"margin:.5rem 0 0\">{state} <a href=\"/databehandleravtale\">Les eller skriv ut</a> · signert eksemplar på <a href=\"mailto:post@sporlos.no\">post@sporlos.no</a>.</p></div>",
-        "<div class=card><b>Data processing agreement</b><p class=fine style=\"margin:.5rem 0 0\">{state} <a href=\"/databehandleravtale\">Read or print it</a> · for a signed copy, write to <a href=\"mailto:post@sporlos.no\">post@sporlos.no</a>.</p></div>"),
+        "<div class=card><b>Data processing agreement</b><p class=fine style=\"margin:.5rem 0 0\">{state} <a href=\"/databehandleravtale\">Read or print it</a> · for a signed copy, write to <a href=\"mailto:post@trackless.digital\">post@trackless.digital</a>.</p></div>"),
     "app.sso_linked": ("koblet", "connected"),
     "app.sso_connect": ("Koble til {name}", "Connect {name}"),
     "app.sso.done": (
@@ -179,7 +179,7 @@ TEXT: dict[str, tuple[str, str]] = {
         " · <a href=\"/billing/portal\" style=\"color:var(--info)\">Manage subscription</a>"),
     "app.plan.invoice": (
         " · årlig faktura, betalt til {date} · endringer: post@sporlos.no",
-        " · annual invoice, paid until {date} · changes: post@sporlos.no"),
+        " · annual invoice, paid until {date} · changes: post@trackless.digital"),
     "app.plan.vipps": (
         " · betales med Vipps · <form method=post action=\"/billing/vipps/avslutt\" style=\"display:inline\" onsubmit=\"return confirm('Stoppe Vipps-avtalen? Planen gjelder ut betalt periode.')\"><button style=\"background:none;border:0;padding:0;color:#b91c1c;cursor:pointer;font-size:inherit;text-decoration:underline\">Avslutt abonnement</button></form>",
         " · paid with Vipps · <form method=post action=\"/billing/vipps/avslutt\" style=\"display:inline\" onsubmit=\"return confirm('Stop the Vipps agreement? The plan runs until the paid period is over.')\"><button style=\"background:none;border:0;padding:0;color:#b91c1c;cursor:pointer;font-size:inherit;text-decoration:underline\">Cancel subscription</button></form>"),
