@@ -4301,13 +4301,21 @@ def _alias(to):
 
 async def robots(request):
     return PlainTextResponse(
-        "User-agent: *\nAllow: /\nDisallow: /app\n\nSitemap: https://sporlos.no/sitemap.xml\n"
+        "User-agent: *\nAllow: /\nDisallow: /app\n\n"
+        f"Sitemap: https://{brands.brand_for(request).domain}/sitemap.xml\n"
     )
 
 
 async def llms_txt(request):
     """llms.txt — kuratert oversikt for AI-assistenter (GEO). Bing-indeksen
     mater Copilot/ChatGPT-søk, så en ren, siterbar oppsummering hjelper."""
+    brand = brands.brand_for(request)
+    if brand is brands.TRACKLESS:
+        base = f"https://{brand.domain}"
+        return PlainTextResponse(
+            f"# {brand.name}\n\n> {i18n.t(brand.lang, 'meta.description')}\n\n"
+            f"## Pages\n- [Home]({base}/)\n- [Demo]({base}/demo)\n- [API]({base}/utviklere)\n"
+        )
     return PlainTextResponse(
         "# Sporløs\n\n"
         "> Personvernvennlig webanalyse uten cookies, laget i Norge: et norsk "
@@ -4329,12 +4337,19 @@ async def llms_txt(request):
     )
 
 
+# The public pages that exist in English. Add a page here when it is translated.
+_TRACKLESS_PAGES = ["/", "/demo", "/signup", "/utviklere"]
+
+
 async def sitemap(request):
+    brand = brands.brand_for(request)
     pages = ["/", "/demo", "/google-analytics-alternativ", "/sporsmal", "/integrasjoner",
              "/shopify", "/signup", "/vilkar", "/databehandleravtale", "/personvern", "/utviklere", "/blogg"]
     pages += [f"/integrasjoner/{slug}" for slug in _GUIDES]
     pages += [f"/blogg/{slug}" for slug in blogg.POSTS]
-    urls = "".join(f"<url><loc>https://sporlos.no{p}</loc></url>" for p in pages)
+    if brand is brands.TRACKLESS:
+        pages = _TRACKLESS_PAGES
+    urls = "".join(f"<url><loc>https://{brand.domain}{p}</loc></url>" for p in pages)
     return Response(
         f'<?xml version="1.0" encoding="UTF-8"?>'
         f'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{urls}</urlset>',

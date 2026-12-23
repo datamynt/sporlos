@@ -36,6 +36,29 @@ def tearDownModule():
     os.unlink(_TMP_DB.name)
 
 
+class SearchFilesTest(unittest.TestCase):
+    """robots.txt, sitemap.xml and llms.txt describe the front they are served on."""
+
+    def get(self, host, path):
+        r = TestClient(main.app, base_url=f"https://{host}").get(path)
+        self.assertEqual(r.status_code, 200, f"{host}{path}")
+        return r.text
+
+    def test_trackless_names_only_its_own_english_pages(self):
+        self.assertIn("Sitemap: https://trackless.digital/sitemap.xml", self.get("trackless.digital", "/robots.txt"))
+        for path in ("/robots.txt", "/sitemap.xml", "/llms.txt"):
+            self.assertNotIn("sporlos.no", self.get("trackless.digital", path))
+        for url in re.findall(r"<loc>https://trackless\.digital(.*?)</loc>", self.get("trackless.digital", "/sitemap.xml")):
+            if url == "/demo":  # 404 until the instance has its own site to show
+                continue
+            self.assertRegex(self.get("trackless.digital", url), r"<html[^>]*lang=\"?en")
+
+    def test_sporlos_is_unchanged(self):
+        self.assertIn("Sitemap: https://sporlos.no/sitemap.xml", self.get("sporlos.no", "/robots.txt"))
+        self.assertIn("<loc>https://sporlos.no/personvern</loc>", self.get("sporlos.no", "/sitemap.xml"))
+        self.assertTrue(self.get("sporlos.no", "/llms.txt").startswith("# Sporløs"))
+
+
 class HostBrandTest(unittest.TestCase):
     def test_host_selects_brand(self):
         self.assertIs(brand.host_brand("trackless.digital"), brand.TRACKLESS)
