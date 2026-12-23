@@ -2550,7 +2550,7 @@ def _sale_refused(request, user, e: sales.Refused, unknown: str):
         except Exception as err:
             log.error("stripe subscription not taken over: %s", type(err).__name__)
     if brands.current() is not brands.TRACKLESS:
-        return RedirectResponse({sales.RUNNING: "/app", sales.INVOICE: "/app", sales.VIPPS_WAITING: "/app?vipps=venter"}
+        return RedirectResponse({sales.RUNNING: "/app", sales.INVOICE: "/app", sales.VIPPS_WAITING: "/app?vipps=opptatt"}
                                 .get(e.reason, unknown), status_code=302)
     if e.subscription and not given:
         return _trackless_message(
@@ -2558,7 +2558,8 @@ def _sale_refused(request, user, e: sales.Refused, unknown: str):
             "Some banks take a few days. Your plan starts when the money is here. If you have waited longer than "
             f"a week, write to {_mail_link()}.")
     if e.reason in (sales.RUNNING, sales.INVOICE):
-        return _trackless_running(request, user) or _trackless_message(
+        how = "invoice" if e.reason == sales.INVOICE else "" if e.subscription else "vipps"
+        return _trackless_running(request, user, how) or _trackless_message(
             request, "You already have a subscription",
             f'See it under <a href="/billing/portal">Manage subscription</a>, or write to {_mail_link()}.')
     if e.reason == sales.VIPPS_WAITING:
@@ -2691,14 +2692,23 @@ def _card_sale_completed(tid: int, sub: dict, paid: bool = False) -> bool:
     received, or something else runs."""
     items = ((sub.get("items") or {}).get("data") or [])
     price = (items[0].get("price") or {}) if items else {}
-    plan = tb.plan_of_price(price, STRIPE_PRICES) or (sub.get("metadata") or {}).get("plan")
-    if sub.get("status") not in _SUB_RUNS or not (paid or tb.was_paid(stripe, sub["id"])):
+    plan = tb.plan_of_price(price, STRIPE_PRICES)
+    if sub.get("status") not in _SUB_RUNS:
         return False
     tenant = store.get_tenant(tid)
-    if not tenant or plan not in pricing.PLAN_ORE:
-        _tell_us("Stripe-abonnement uten konto eller plan",
-                 f"Abonnement {sub['id']} løper i Stripe, men konto {tid} eller planen finnes ikke hos oss.")
+    if not plan and sub.get("customer") not in _stripe_customers(tenant):
+        # Other apps sell from the same Stripe account and also write tenant_id and plan in the
+        # metadata. Only the price says that it is ours.
+        log.info("stripe: %s has a price that is not ours", sub["id"])
         return False
+    if not (paid or tb.was_paid(stripe, sub["id"])):
+        return False
+    if not tenant:
+        _tell_us("Stripe-abonnement uten konto", f"Abonnement {sub['id']} løper i Stripe, men konto {tid} finnes ikke.")
+        return False
+    if not plan:  # we made this customer before the payment page opened, so the settings are wrong
+        _unknown_price(tid, sub, price)
+        raise RuntimeError("one of our prices is not recognised")  # Stripe sends the event again
     other, agreement, ended = tenant.get("stripe_subscription_id"), tenant.get("vipps_agreement_id"), None
     if other == sub["id"]:
         other = None
@@ -2707,8 +2717,8 @@ def _card_sale_completed(tid: int, sub: dict, paid: bool = False) -> bool:
     if sales.invoice_runs(tenant):
         other = other or "årlig faktura"
     if agreement:
-        status = vipps.get_agreement(agreement).get("status")
-        if status in ("STOPPED", "EXPIRED"):
+        status = vipps.agreement_or_gone(agreement).get("status")
+        if status in vipps.ENDED:
             ended = agreement
         elif status == "ACTIVE":
             other = other or f"Vipps-avtalen {agreement}"
@@ -2722,6 +2732,18 @@ def _card_sale_completed(tid: int, sub: dict, paid: bool = False) -> bool:
         raise RuntimeError("the account changed")  # Stripe sends the event again
     _account_follows_sale(tid, brands.TRACKLESS if (sub.get("metadata") or {}).get("market") else brands.SPORLOS)
     return True
+
+
+def _stripe_customers(tenant: dict | None) -> set[str]:
+    """The customers in Stripe that we made for this account."""
+    t = tenant or {}
+    return {c for c in (t.get("stripe_customer_id"), t.get("stripe_checkout_customer_id")) if c}
+
+
+def _unknown_price(tid: int, sub: dict, price: dict) -> None:
+    _tell_us("Ukjent pris i Stripe",
+             f"Abonnement {sub.get('id')} på konto {tid} har prisen {price.get('id')}, som vi ikke kjenner igjen. Planen er "
+             "ikke endret. Sjekk STRIPE_PRICE_LITEN, _VEKST og _PRO, og at europrisene har sin lookup key.")
 
 
 def _account_follows_sale(tid: int, front) -> None:
@@ -2781,7 +2803,7 @@ def _apply_stripe_subscription(tid: int, sub: dict) -> None:
     price = (items[0].get("price") or {}) if items else {}
     plan = tb.plan_of_price(price, STRIPE_PRICES)
     if price and not plan:
-        log.warning("stripe: unknown price %s, tenant %s keeps its plan", price.get("id"), tid)
+        _unknown_price(tid, sub, price)
     store.follow_card_subscription(tid, sub["id"], plan, _stripe_sub_ends(sub))
 
 
@@ -2900,6 +2922,17 @@ async def vipps_return(request):
     return RedirectResponse("/app?vipps=venter", status_code=302)
 
 
+def _waiting_vipps(tenant: dict) -> str:
+    """The status of an agreement we are waiting for, or "" when there is none."""
+    if not (tenant.get("vipps_agreement_id") and tenant.get("vipps_pending_plan")):
+        return ""
+    try:
+        return vipps.agreement_or_gone(tenant["vipps_agreement_id"]).get("status") or "PENDING"
+    except Exception as e:
+        log.warning("vipps: a waiting agreement could not be asked about: %s", type(e).__name__)
+        return "PENDING"
+
+
 def vipps_cancel(request):
     """Stopp Vipps-avtalen. Planen beholdes ut betalt periode — nattlig sweep
     setter cancelled når forfallet passeres."""
@@ -3010,14 +3043,16 @@ def _trackless_form(request, plan: str, buyer: vat.Buyer, error: str = "", rate_
 
 
 def _paying(tenant: dict) -> str:
-    """How a paid plan is paid, else "". A Vipps agreement nobody approved is not a plan, so it
-    must not keep the buyer from choosing another way to pay."""
-    return _running_subscription(tenant) if tenant.get("plan") in _PAID_PLANS else ""
+    """How a paid plan is paid, else "". Not for Vipps: only Vipps knows whether the agreement is
+    stopped, and app/sales.py asks when the sale starts."""
+    how = _running_subscription(tenant) if tenant.get("plan") in _PAID_PLANS else ""
+    return "" if how == "vipps" else how
 
 
-def _trackless_running(request, user):
-    """A page instead of a second purchase when the account already pays, else None."""
-    running = _paying(store.get_tenant(user["tid"]) or {})
+def _trackless_running(request, user, how: str = ""):
+    """A page instead of a second purchase when the account already pays, else None.
+    `how`: app/sales.py has found out."""
+    running = how or _paying(store.get_tenant(user["tid"]) or {})
     if not running:
         return None
     how = {"stripe": 'You can change the plan or cancel under <a href="/billing/portal">Manage subscription</a>.',
@@ -3173,8 +3208,8 @@ async def trackless_details(request):
             f"Try again in an hour, or write to {_mail_link()}.", 409)
     except tb.HalfChanged:
         return _trackless_message(
-            request, "Not everything was saved", "We have been told, and check your details before your next invoice. You can "
-            f"also try again in a moment, or write to {_mail_link()}.", 503)
+            request, "Not everything was saved", "We have been told, and we will check your details before "
+            f"your next invoice. You can also try again in a moment, or write to {_mail_link()}.", 503)
     except (tb.BillingError, sales.Refused):
         return _trackless_message(request, *failed)
     return _trackless_message(request, "The details are saved", "They apply from your next invoice.")
@@ -6782,13 +6817,20 @@ def dashboard(request):
             _t('app.invoice_ok')
             if request.query_params.get("faktura") == "ok" else ""
         )
+        vipps_says = request.query_params.get("vipps") or ""
+        if vipps_says in ("venter", "opptatt"):  # true for ten minutes at most, and the page can be reloaded
+            status = _waiting_vipps(tenant)
+            if status in ("ACTIVE", "STOPPED", "EXPIRED"):  # answered: write it down and say so
+                return RedirectResponse("/billing/vipps/retur", status_code=302)
+            vipps_says = vipps_says if status == "PENDING" else ""
         vipps_flash = {
             "ok": _t('app.vipps.ok'),
             "venter": _t('app.vipps.waiting'),
+            "opptatt": _t('app.vipps.busy'),
             "avbrutt": _t('app.vipps.aborted'),
             "feil": _t('app.vipps.failed'),
             "stoppet": _t('app.vipps.stopped'),
-        }.get(request.query_params.get("vipps") or "", "")
+        }.get(vipps_says, "")
         add_form = (
             '<form class=add method=post action="/app/sites">'
             f'<input name=domain placeholder="{_t("app.domain_ph")}" required>'

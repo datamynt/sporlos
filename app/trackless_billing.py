@@ -83,7 +83,8 @@ def was_paid(stripe, sub_id: str) -> bool:
     """Has money (or a coupon for all of it) ever been received for this subscription? Its status
     does not say: with a delayed payment method a subscription is active while its first
     payment is still being processed, and past_due when that fails."""
-    return bool(rows(stripe.Invoice.list(subscription=sub_id, status="paid", limit=1)))
+    # Not rows(): it would go on and read every paid invoice, one page at a time.
+    return bool(plain(stripe.Invoice.list(subscription=sub_id, status="paid", limit=1)).get("data"))
 
 
 def market_of(customer) -> str:
@@ -180,13 +181,21 @@ def _filled(d: dict) -> dict:
     return {k: _filled(v) if isinstance(v, dict) else v for k, v in d.items() if v != ""}
 
 
-def _update_customer(stripe, cust: str, d: vat.Decision, *steps) -> None:
+def _update_customer(stripe, cust: str, d: vat.Decision, *steps, written: list[bool] | None = None) -> None:
     """Runs `steps` with exactly the right VAT number on the customer afterwards. The new
-    number goes in first (if Stripe refuses it, nothing has changed) and old ones out last."""
+    number goes in first (if Stripe refuses it, nothing has changed) and old ones out last.
+    `written` gets an entry as soon as something may have changed."""
+    written = [] if written is None else written
     want = _tax_id(d)
     old = rows(stripe.Customer.list_tax_ids(cust, limit=100))
     if want and want not in [(t.get("type"), t.get("value")) for t in old]:
-        stripe.Customer.create_tax_id(cust, type=want[0], value=want[1])
+        try:
+            stripe.Customer.create_tax_id(cust, type=want[0], value=want[1])
+        except Exception as e:
+            if not 400 <= (getattr(e, "http_status", None) or 0) < 500:
+                written.append(True)  # no answer: it may be there
+            raise
+    written.append(True)
     for step in steps:
         step()
     for t in old:
@@ -368,8 +377,8 @@ def _change(stripe, sub_id: str, buyer: vat.Buyer, d: vat.Decision, tid: int, fo
     def customer():
         stripe.Customer.modify(cust, **_customer_fields(buyer, d, market, tid, footer))
 
-    written.append(True)
-    _update_customer(stripe, cust, d, *((subscription, customer) if rates else (customer, subscription)))
+    _update_customer(stripe, cust, d, *((subscription, customer) if rates else (customer, subscription)),
+                     written=written)
 
 
 # ── where the buyer is ────────────────────────────────────────────────────────

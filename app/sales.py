@@ -12,7 +12,7 @@ Trackless, Vipps, and annual invoice. Each start of a sale is wrapped in ``only_
   4. it asks Vipps about an agreement that is waiting for approval or was approved without the
      buyer coming back. A waiting agreement always stops the sale: Vipps refuses to stop one
      (`illegal-agreement-update`), and the buyer may be paying it at this very moment. It ends by
-     itself after ten minutes.
+     itself after ten minutes. One that Vipps does not have (404) counts as ended.
 
 If something cannot be asked, nothing is sold: it could be the second subscription.
 
@@ -169,7 +169,7 @@ def _clear_vipps(tenant: dict) -> str | None:
     if not agreement:
         return None
     try:
-        found = vipps.get_agreement(agreement)
+        found = vipps.agreement_or_gone(agreement)
     except Exception as e:
         log.error("sale stopped, Vipps could not be asked: %s", type(e).__name__)
         raise Refused(UNKNOWN) from e
@@ -178,7 +178,7 @@ def _clear_vipps(tenant: dict) -> str | None:
         raise Refused(VIPPS_APPROVED)
     if status == "ACTIVE":
         raise Refused(RUNNING)
-    if status not in ("STOPPED", "EXPIRED"):
+    if status not in vipps.ENDED:
         raise Refused(VIPPS_WAITING, agreement=found)
     if pending:
         store.drop_vipps_draft(tenant["id"], agreement)

@@ -19,6 +19,7 @@ re-kjøringer av cron trygge — samme måned kan aldri trekkes dobbelt.
 from __future__ import annotations
 
 import datetime as dt
+import logging
 import os
 import time
 import uuid
@@ -27,6 +28,8 @@ import httpx
 
 from app import brand as brands
 from app import i18n, pricing
+
+log = logging.getLogger("sporlos")
 
 VIPPS_MODE = os.environ.get("VIPPS_MODE", "test").lower()
 
@@ -133,6 +136,33 @@ def get_agreement(agreement_id: str) -> dict:
     )
     r.raise_for_status()
     return r.json()
+
+
+GONE = "GONE"  # ours: Vipps has no such agreement
+ENDED = ("STOPPED", "EXPIRED", GONE)
+
+
+def agreement_or_gone(agreement_id: str) -> dict:
+    """get_agreement for the start of a new sale, where an agreement that Vipps does not have must
+    not stand in the way for ever. Only Vipps' own answer about this agreement counts: a 404 with
+    the documented problem type. Anything else is raised, also a 404 from a wrong address.
+
+    Wrong settings (another sales unit, or test instead of live) can give the same answer, so it
+    is logged, and nobody takes a paid plan away because of it: the nightly job uses get_agreement."""
+    try:
+        return get_agreement(agreement_id)
+    except httpx.HTTPStatusError as e:
+        if e.response.status_code != 404 or not str(e.request.url).endswith(f"/agreements/{agreement_id}"):
+            raise
+        try:
+            problem = str(e.response.json().get("type"))
+        except (ValueError, AttributeError):
+            problem = ""
+        if not problem.endswith("resource-not-found"):
+            raise
+        log.critical("vipps: no agreement %s, it counts as ended for a new sale. If more accounts get this, check "
+                     "VIPPS_MODE and VIPPS_MSN", agreement_id)
+        return {"status": GONE}
 
 
 def was_approved(agreement: dict) -> bool:

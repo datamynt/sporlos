@@ -195,6 +195,9 @@ TEXT: dict[str, tuple[str, str]] = {
     "app.vipps.waiting": (
         "<p style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Venter på bekreftelse fra Vipps — oppdater siden om et øyeblikk.</p>",
         "<p style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Waiting for confirmation from Vipps. Reload the page in a moment.</p>"),
+    "app.vipps.busy": (
+        "<p style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">En Vipps-betaling venter på svar. Avslå den i Vipps-appen, eller vent i opptil ti minutter til den går ut. Deretter kan du velge kort eller en annen betalingsmåte på nytt.</p>",
+        "<p style=\"background:var(--info-bg);color:var(--info);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">A Vipps payment is waiting for an answer. Decline it in the Vipps app, or wait up to ten minutes until it ends. Then you can choose card or another way to pay again.</p>"),
     "app.vipps.aborted": (
         "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">Vipps-betalingen ble avbrutt — ingenting er trukket.</p>",
         "<p style=\"background:var(--err-bg);color:var(--err);padding:.5rem .8rem;border-radius:7px;font-size:.9rem\">The Vipps payment was cancelled. Nothing is charged.</p>"),

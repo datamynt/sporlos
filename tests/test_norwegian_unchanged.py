@@ -35,7 +35,7 @@ FINGERPRINTS = {
     "account": "2f21614a3acca894",
     "ago": "da0c1f5a33bc8873",
     "api": "79d1de1d9263944b",
-    "app": "d7eec36ddc564b80",
+    "app": "177d96050aabaf5a",
     "auth": "ec9db943dd0342b0",
     "bill": "c5ccf54de34dc786",
     "bots": "d616e2188966b09f",

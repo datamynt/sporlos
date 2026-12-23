@@ -79,11 +79,12 @@ class WebhookSecretTest(unittest.TestCase):
     def test_valid_signature_still_sets_the_plan(self):
         main.STRIPE_WEBHOOK_SECRET = "whsec_real"
         body = _event(self.tid)
+        main.STRIPE_PRICES = {**main.STRIPE_PRICES, "pro": "price_pro"}
         real_modify = main.stripe.Customer.modify
         real_retrieve = main.stripe.Subscription.retrieve
         main.stripe.Customer.modify = staticmethod(lambda *a, **kw: None)  # no network
         main.stripe.Subscription.retrieve = staticmethod(lambda sid, **kw: {
-            "id": sid, "customer": "cus_x", "status": "active", "metadata": {"plan": "pro"}})
+            "id": sid, "customer": "cus_x", "status": "active", "items": {"data": [{"price": {"id": "price_pro"}}]}})
         try:
             r = self.client.post("/webhooks/stripe", content=body, headers=_signed(body, "whsec_real"))
         finally:

@@ -24,6 +24,7 @@ _TMP_DB.close()
 os.environ["SPORLOS_DB"] = _TMP_DB.name
 os.environ.pop("DATABASE_URL", None)
 
+import httpx  # noqa: E402
 from starlette.testclient import TestClient  # noqa: E402
 
 from app import auth, brand, mailer, main, pricing, sales, store, vat, vipps  # noqa: E402
@@ -217,8 +218,7 @@ def setUpModule():
     auth._ITERATIONS = 1000  # several hundred logins in this file
     mailer.send = lambda *a: MAILS.append(a) or True
     os.environ["SPORLOS_ADMIN_EMAIL"] = "admin@example.com"
-    vipps.get_agreement = lambda a: {"status": VIPPS[a], "productName": VIPPS.get(a + ":name", ""),
-                                     "vippsConfirmationUrl": f"https://vipps.test/{a}"}
+    vipps.get_agreement = _get_agreement
     vipps.stop_agreement = _stop_agreement
     vipps.create_agreement = _new_agreement
     main.STRIPE_PRICES = dict(NOK_PRICES)
@@ -227,6 +227,21 @@ def setUpModule():
     vat.check_vies = lambda number: VIES.get(number.text, vat.ViesAnswer(vat.NO_ANSWER))
     vat.today = lambda: TODAY[0]
     vipps.configured = lambda: True
+
+
+def vipps_error(a, status=404, problem="resource-not-found"):
+    """What httpx raises for an answer from Vipps that is not 2xx."""
+    asked = httpx.Request("GET", f"{vipps.BASE}/recurring/v3/agreements/{a}")
+    answer = httpx.Response(status, request=asked, json={
+        "type": f"https://developer.vippsmobilepay.com/docs/APIs/recurring-api/recurring-api-problems#{problem}"})
+    return httpx.HTTPStatusError(str(status), request=asked, response=answer)
+
+
+def _get_agreement(a):
+    if VIPPS[a] == "GONE":  # Vipps does not have it
+        raise vipps_error(a)
+    return {"status": VIPPS[a], "productName": VIPPS.get(a + ":name", ""),
+            "vippsConfirmationUrl": f"https://vipps.test/{a}"}
 
 
 def _new_agreement(plan, base):
@@ -779,9 +794,6 @@ class OneSaleTest(_BothFronts):
                     first = before(self)
                     getattr(self, start)()
                     left = self.can_be_charged()
-                    if name.startswith("vipps stopped") and start in ("euro_card", "krone_card", "krone_vipps"):
-                        self.assertEqual(left, [])  # Trackless waits until the paid period is over
-                        continue
                     self.assertEqual(len(left), 1, left)
                     if name.endswith("open"):  # nothing stands in the way, so the new one wins
                         self.assertNotIn(first["id"] if isinstance(first, dict) else "-", left)
@@ -789,7 +801,7 @@ class OneSaleTest(_BothFronts):
     def test_a_waiting_vipps_payment_blocks_the_others_until_it_is_over(self):
         self.sporlos_vipps()
         agreement = self.tenant()["vipps_agreement_id"]
-        self.assertEqual(self.sporlos_card().headers["location"], "/app?vipps=venter")
+        self.assertEqual(self.sporlos_card().headers["location"], "/app?vipps=opptatt")
         self.assertIn("A Vipps payment is waiting", self.euro_card().text)
         self.assertEqual(self.s.sessions, {})
         VIPPS[agreement] = "EXPIRED"
@@ -805,7 +817,127 @@ class OneSaleTest(_BothFronts):
         real = vipps.get_agreement
         self.addCleanup(setattr, vipps, "get_agreement", real)
         vipps.get_agreement = lambda a: {k: v for k, v in real(a).items() if k != "vippsConfirmationUrl"}
-        self.assertEqual(self.sporlos_vipps().headers["location"], "/app?vipps=venter")
+        self.assertEqual(self.sporlos_vipps().headers["location"], "/app?vipps=opptatt")
+
+    def test_the_text_about_a_waiting_payment_is_true_when_the_page_is_loaded_again(self):
+        busy, waiting = "Avslå den i Vipps-appen", "Venter på bekreftelse fra Vipps"
+        for end, then in (("EXPIRED", "ble avbrutt"), ("STOPPED", "ble avbrutt"), ("ACTIVE", "Vipps-avtalen er aktiv"),
+                          ("GONE", "")):
+            with self.subTest(end=end):
+                self.setUp()
+                self.sporlos_vipps()
+                page = self.sporlos_card().headers["location"]
+                html = self.no.get(page).text
+                self.assertIn(busy, html)
+                self.assertNotIn(waiting, html)
+                back = self.no.get("/billing/vipps/retur").headers["location"]  # and came back without an answer
+                self.assertIn(waiting, self.no.get(back).text)
+                self.assertIn("Waiting for confirmation", self.c.get(back).text)
+                VIPPS[self.tenant()["vipps_agreement_id"]] = end
+                for url in (page, back):
+                    r = self.no.get(url, follow_redirects=True)
+                    self.assertNotIn(busy, r.text)
+                    self.assertNotIn(waiting, r.text)
+                    if url == page:
+                        r = self.no.get(r.url) if "/takk" not in str(r.url) else self.no.get("/app?vipps=ok")
+                        self.assertIn(then, r.text)
+                    self.assertNotIn("Waiting for confirmation", self.c.get(url, follow_redirects=True).text)
+                self.assertEqual(self.tenant()["plan"], "liten" if end == "ACTIVE" else "trial")
+
+    def test_the_trackless_page_about_a_waiting_payment_goes_on_when_it_is_loaded_again(self):
+        self.sporlos_vipps()
+        self.assertIn("A Vipps payment is waiting", self.krone_card().text)
+        VIPPS[self.tenant()["vipps_agreement_id"]] = "EXPIRED"
+        self.session(self.c.get("/billing/checkout?plan=liten"))  # the same address
+
+    def test_vipps_down_keeps_the_text(self):
+        self.sporlos_vipps()
+        page = self.sporlos_card().headers["location"]
+        vipps.get_agreement = lambda a: (_ for _ in ()).throw(vipps_error(a, 503, "operation-failed"))
+        self.addCleanup(setattr, vipps, "get_agreement", _get_agreement)
+        self.assertIn("Avslå den i Vipps-appen", self.no.get(page).text)
+
+    def test_an_agreement_that_vipps_does_not_have_does_not_close_the_shop(self):
+        for before in (self.sporlos_vipps, self.vipps_running):
+            for start in self.STARTS:
+                with self.subTest(before=before.__name__, start=start):
+                    self.setUp()
+                    before()
+                    gone = self.tenant()["vipps_agreement_id"]
+                    VIPPS[gone] = "GONE"
+                    with self.assertLogs("sporlos", "CRITICAL") as logs:
+                        r = getattr(self, start)()
+                    self.assertIn(gone, "".join(logs.output))
+                    self.assertEqual(len(self.can_be_charged()), 1)
+                    if "card" in start:
+                        self.hook("checkout.session.completed", self.s.pay(self.session(r)["id"]))
+                        self.assertEqual((self.tenant()["plan"], self.tenant()["vipps_agreement_id"]), ("liten", None))
+
+    def test_a_card_sale_is_completed_when_vipps_does_not_have_the_old_agreement(self):
+        self.vipps_stopped_but_paid()
+        s = self.session(self.sporlos_card())
+        VIPPS[self.tenant()["vipps_agreement_id"]] = "GONE"
+        self.hook("checkout.session.completed", self.s.pay(s["id"]))
+        self.assertEqual(self.tenant()["stripe_subscription_id"], s["subscription"])
+
+    def test_only_a_404_about_the_agreement_opens_it_again(self):
+        def token_404(a):  # a 404 from another address
+            raise httpx.HTTPStatusError("404", request=httpx.Request("POST", f"{vipps.BASE}/accesstoken/get"),
+                                        response=vipps_error(a).response)
+
+        def no_problem_type(a):  # a gateway that does not know the address
+            e = vipps_error(a)
+            raise httpx.HTTPStatusError("404", request=e.request, response=httpx.Response(404, text="<h1>Not found"))
+
+        def timeout(a):
+            raise httpx.ReadTimeout("timeout")
+
+        def answer(status, problem):
+            def run(a):
+                raise vipps_error(a, status, problem)
+            return run
+        self.addCleanup(setattr, vipps, "get_agreement", _get_agreement)
+        for fail in (token_404, no_problem_type, timeout, answer(401, "not-authorized"), answer(500, "operation-failed"),
+                     answer(403, "invalid-sale-unit"), answer(403, "resource-not-found")):
+            vipps.get_agreement = _get_agreement
+            self.setUp()
+            agreement = self.vipps_running()
+            vipps.get_agreement = fail
+            for start in self.STARTS:
+                with self.subTest(fail=fail.__name__, start=start):
+                    getattr(self, start)()
+                    self.assertEqual((self.can_be_charged(), self.tenant()["vipps_agreement_id"]), ([agreement], agreement))
+
+    def test_wrong_vipps_settings_do_not_take_a_paid_plan(self):
+        """Test instead of live: Vipps does not have any of the agreements. When it is put right,
+        everything is as before."""
+        agreement = self.vipps_running()
+        store.set_vipps_charged_through(self.tid, agreement, date.today().isoformat())
+        VIPPS[agreement] = "GONE"
+        self.assertGreater(vipps.sweep()[1], 0)  # systemd tells us
+        for path in ("/app", "/app?vipps=venter", "/billing/vipps/retur"):
+            self.no.get(path)
+        self.no.post("/billing/vipps/avslutt")
+        self.assertEqual((self.tenant()["plan"], self.tenant()["vipps_agreement_id"]), ("liten", agreement))
+
+    def test_after_stopping_vipps_trackless_sells_again_and_the_paid_time_stays(self):
+        for start in ("euro_card", "krone_card", "krone_vipps"):
+            with self.subTest(start=start):
+                self.setUp()
+                agreement = self.vipps_running()
+                self.assertIn("You pay with Vipps", getattr(self, start)().text)  # it runs
+                through = self.tenant()["vipps_charged_through"]
+                self.no.post("/billing/vipps/avslutt")
+                self.assertIn(getattr(self, start)().status_code, (302, 303))
+                self.assertEqual(len(self.can_be_charged()), 1)
+                if start == "krone_vipps":
+                    VIPPS[self.tenant()["vipps_agreement_id"]] = "EXPIRED"  # and never paid
+                vipps.sweep()
+                self.assertEqual((self.tenant()["plan"], self.tenant()["vipps_charged_through"]), ("liten", through))
+                store.set_vipps_charged_through(self.tid, self.tenant()["vipps_agreement_id"], date.today().isoformat())
+                vipps.sweep()
+                self.assertEqual(self.tenant()["plan"], "cancelled")
+                self.assertEqual(VIPPS[agreement], "STOPPED")
 
     def test_a_payment_in_vipps_is_never_stopped_by_another_purchase(self):
         """The buyer approves at the moment we would have stopped the agreement."""
@@ -997,6 +1129,15 @@ class DelayedPaymentTest(_BothFronts):
         self.hook("checkout.session.completed", event)
         return s, event, self.s.subs[event["subscription"]]
 
+    def test_one_paid_invoice_is_enough_to_know(self):
+        class Listing(dict):
+            def auto_paging_iter(self):
+                raise AssertionError("reads every paid invoice")
+        self.s.Invoice.list = staticmethod(lambda **kw: Listing(data=[{"id": "in_1"}], has_more=True))
+        self.assertTrue(tb.was_paid(self.s, "sub_1"))
+        self.s.Invoice.list = staticmethod(lambda **kw: Listing(data=[], has_more=False))
+        self.assertFalse(tb.was_paid(self.s, "sub_1"))
+
     def test_trackless_asks_for_cards_only(self):
         for start in ("euro_card", "krone_card"):
             self.setUp()
@@ -1159,6 +1300,30 @@ class RenewalTest(_BothFronts):
         self.assertIn(sub["id"], text)
         self.assertIn("land DE, momssats 0 %, tax_exempt reverse", text)
 
+    def test_a_vat_number_stripe_refuses_is_not_half_changed(self):
+        class Refused(Exception):
+            http_status, code = 400, "tax_id_invalid"
+
+        def refuse(*a, **kw):
+            raise Refused
+        sub = self.subscribe()
+        before, save = self.s.next_invoice(sub), self.save(vat_id=DE_ID)
+        self.s.Customer.create_tax_id = staticmethod(refuse)
+        MAILS.clear()
+        with self.assertNoLogs("sporlos", "CRITICAL"):
+            r = save()
+        self.assertEqual(r.status_code, 503)
+        self.assertNotIn("Not everything was saved", r.text)
+        self.assertEqual((MAILS, self.s.next_invoice(sub)), ([], before))
+
+    def test_no_answer_about_the_vat_number_may_be_half_changed(self):
+        self.subscribe()
+        save = self.save(vat_id=DE_ID)
+        self.s.fail.add("Customer.create_tax_id")
+        MAILS.clear()
+        self.assertIn("Not everything was saved", save().text)
+        self.assertEqual(len(MAILS), 1)
+
     def test_a_failure_before_anything_is_written_is_not_half_changed(self):
         self.subscribe()
         save = self.save(**US)
@@ -1311,6 +1476,73 @@ class WebhookTest(_BothFronts):
         self.s.fail.clear()
         self.assertEqual((post(), self.tenant()["plan"]), (200, "liten"))
 
+    def foreign(self, tid=None):
+        """A subscription of another app on the same Stripe account. It writes the same metadata."""
+        cust, sub = self.s._id("cus_"), self.s._id("sub_")
+        about = {"tenant_id": str(tid or self.tid), "plan": "pro"}
+        self.s.customers[cust] = {"id": cust, "metadata": {}}
+        self.s.subs[sub] = {"id": sub, "customer": cust, "status": "active", "currency": "nok", "metadata": about,
+                            "items": {"data": [{"price": {"id": "price_other_app", "lookup_key": None}}]}}
+        return self.s.subs[sub], {"client_reference_id": about["tenant_id"], "metadata": about, "customer": cust,
+                                  "subscription": sub, "payment_status": "paid"}
+
+    def test_another_app_on_the_same_stripe_account_changes_nothing(self):
+        def paying():
+            self.hook("checkout.session.completed", self.s.pay(self.session(self.sporlos_card())["id"]))
+        for before in (lambda: None, paying, lambda: store.set_tenant_plan(self.tid, "vekst"), self.sporlos_vipps):
+            self.setUp()
+            before()
+            account = self.tenant()
+            MAILS.clear()
+            sub, session = self.foreign()
+            self.hook("checkout.session.completed", session)
+            self.hook("checkout.session.async_payment_succeeded", session)
+            for status in ("active", "past_due", "canceled"):
+                sub["status"] = status
+                self.hook("customer.subscription.updated", sub)
+            self.hook("customer.subscription.deleted", sub)
+            self.assertEqual((self.tenant(), MAILS), (account, []))
+        sub, session = self.foreign(tid=99999999)  # an account that only the other app has
+        self.hook("checkout.session.completed", session)
+        self.hook("customer.subscription.updated", sub)
+        self.assertEqual(MAILS, [])
+
+    def test_a_price_of_ours_that_is_not_recognised_is_loud(self):
+        """Wrong settings: the krone price ids are missing, or a lookup key has been moved."""
+        for start in ("sporlos_card", "euro_card"):
+            with self.subTest(start=start):
+                self.setUp()
+                event = self.s.pay(self.session(getattr(self, start)())["id"])
+                self.addCleanup(setattr, main, "STRIPE_PRICES", dict(NOK_PRICES))
+                price = self.s.prices["price_eur_liten"]
+                main.STRIPE_PRICES = dict.fromkeys(NOK_PRICES)
+                price["lookup_key"] = None
+                self.s.subs[event["subscription"]]["items"]["data"][0]["price"]["lookup_key"] = None
+                tb.forget()
+                MAILS.clear()
+
+                def post():
+                    return TestClient(main.app).post(
+                        "/webhooks/stripe", headers={"stripe-signature": "t"}, content=json.dumps(
+                            {"type": "checkout.session.completed", "data": {"object": event}})).status_code
+                self.assertEqual(post(), 503)
+                [(to, subject, text)] = MAILS
+                self.assertEqual((to, subject), ("admin@example.com", "Ukjent pris i Stripe"))
+                self.assertIn(event["subscription"], text)
+                self.assertEqual(self.tenant()["plan"], "trial")
+                main.STRIPE_PRICES = dict(NOK_PRICES)  # put right: Stripe sends the event again
+                self.s.subs[event["subscription"]]["items"]["data"][0]["price"]["lookup_key"] = \
+                    "trackless_liten_eur_month" if start == "euro_card" else None
+                self.assertEqual(post(), 200)
+                self.assertEqual(self.tenant()["plan"], "liten")
+
+    def test_a_running_subscription_on_an_unknown_price_keeps_its_plan_and_we_are_told(self):
+        sub = self.s.subs[self.subscribe()]
+        sub["items"]["data"][0]["price"] = {"id": "price_old", "lookup_key": None}
+        MAILS.clear()
+        self.hook("customer.subscription.updated", sub)
+        self.assertEqual((self.tenant()["plan"], [m[1] for m in MAILS]), ("liten", ["Ukjent pris i Stripe"]))
+
     def test_from_card_to_vipps(self):
         for front, start in (("trackless", "euro_card"), ("sporlos", "sporlos_card")):
             for stale in (False, True):  # stale: an account that changed before this was fixed
@@ -1328,7 +1560,7 @@ class WebhookTest(_BothFronts):
                     html = self.no.get("/app").text
                     self.assertIn("/billing/vipps/avslutt", html)
                     self.assertNotIn('href="/billing/portal"', html)
-                    self.assertIn("You pay with Vipps", self.c.get("/betal?plan=pro").text)
+                    self.assertIn("You pay with Vipps", self.krone_card().text)
                     self.no.get("/app?fra=stripe")
                     self.hook("customer.subscription.deleted", old)
                     self.assertEqual(self.tenant()["plan"], "liten")

@@ -4,7 +4,9 @@ way to pay. After each step:
   1. at most one thing can charge the account, or be paid or approved by the buyer;
   2. a purchase that is paid, and that we have been told about, has given its plan;
   3. a paid plan is there because something was paid, or because it was given by hand;
-  4. a plan given by hand stays until a paid purchase takes its place.
+  4. a plan given by hand stays until a paid purchase takes its place;
+  5. a subscription of another app on the same Stripe account changes nothing, and gives no mail;
+  6. a plan paid with Vipps stays when Vipps does not have the agreement any more (404).
 
 What is true is read from the fakes of Stripe and Vipps (as strict as their documentation) and from
 what the machine did, never from what the app says. A failure prints the seed and the steps.
@@ -67,6 +69,7 @@ class Machine(T._BothFronts):
         self.events = []          # not delivered yet: (type, object as it was then)
         self.sent = []            # delivered, can come again
         self.plans = {}           # subscription -> every plan it has had
+        self.foreign = {}         # subscriptions of another app on the same Stripe account
         self.agreements = {}      # agreement -> {"plan", "known", "paid_until_over"}
         self.log = []
         self.down = False
@@ -81,6 +84,8 @@ class Machine(T._BothFronts):
 
     def get_agreement(self, a):
         self.vipps_up()
+        if T.VIPPS[a] == "GONE":
+            raise T.vipps_error(a)
         started = self.agreements[a].get("started")
         answer = {"id": a, "status": T.VIPPS[a], "productName": T.VIPPS[a + ":name"],
                   "start": "2027-01-01T00:00:00Z" if started else None, "history": []}
@@ -157,7 +162,7 @@ class Machine(T._BothFronts):
         s["status"] = "expired"
 
     def running(self):
-        return [x for x in self.s.subs.values() if x["status"] != "canceled"]
+        return [x for x in self.s.subs.values() if x["status"] != "canceled" and x["id"] not in self.foreign]
 
     def first_debit(self):
         """The bank debit of a new subscription goes through, or not."""
@@ -263,7 +268,8 @@ class Machine(T._BothFronts):
 
     def told_by_vipps(self):
         for a in self.agreements:
-            self.agreements[a]["known"] |= bool(self.agreements[a].get("started"))
+            if T.VIPPS[a] != "GONE":  # a 404 says nothing about what was paid
+                self.agreements[a]["known"] |= bool(self.agreements[a].get("started"))
 
     def stripe_page(self):
         self.rnd.choice((self.c, self.no)).get("/app?fra=stripe")
@@ -279,7 +285,7 @@ class Machine(T._BothFronts):
             self.told_by_vipps()
             if due and not self.waiting_vipps():
                 for a, x in self.agreements.items():
-                    x["over"] = a in known and T.VIPPS[a] != "ACTIVE"
+                    x["over"] = a in known and T.VIPPS[a] not in ("ACTIVE", "GONE")
 
     def month_passes(self):
         if not self.tenant()["vipps_charged_through"]:
@@ -320,6 +326,26 @@ class Machine(T._BothFronts):
         self.s.lost.clear()
         self.down = False
 
+    def another_app(self):
+        """Another app on the same Stripe account sells something, with the same metadata."""
+        sub, session = T.WebhookTest.foreign(self)
+        sub["metadata"]["plan"] = self.rnd.choice(PLANS)
+        self.foreign[sub["id"]] = sub["customer"]
+        self.log.append(f"  {sub['id']}")
+        self.event("checkout.session.completed", session)
+        self.event("customer.subscription.updated", sub)
+        if self.rnd.random() < 0.5:
+            sub["status"] = "canceled"
+            self.event("customer.subscription.deleted", sub)
+
+    def vipps_forgets(self):
+        """Vipps answers 404 for an agreement from now on."""
+        a = self.rnd.choice([a for a in self.agreements if T.VIPPS[a] in ("PENDING", "ACTIVE", "STOPPED")] or [None])
+        if not a:
+            return False
+        self.log.append(f"  {a} was {T.VIPPS[a]}")
+        T.VIPPS[a] = "GONE"
+
     def by_hand(self):
         """We give a plan to an account that has none, or end a year on invoice."""
         if self.invoice_plan:
@@ -344,7 +370,9 @@ class Machine(T._BothFronts):
         self.assertLessEqual(len(self.can_charge()), 1, "more than one thing can charge")
         about = {o.get("id") or o.get("subscription") for _, o in self.events}
         may, must = set(), None
-        for sub in self.s.subs.values():
+        self.assertFalse({t["stripe_customer_id"], t["stripe_checkout_customer_id"]} & set(self.foreign.values()))
+        self.assertFalse([m for m in T.MAILS for sub in self.foreign if sub in m[2]])
+        for sub in (x for x in self.s.subs.values() if x["id"] not in self.foreign):
             paid = sub["id"] not in self.s.unpaid
             if paid and sub["status"] != "canceled":
                 may |= set(self.plans[sub["id"]]) if sub["id"] in about else {self.plan_of(sub)}
@@ -353,11 +381,15 @@ class Machine(T._BothFronts):
                     self.assertEqual(t["stripe_subscription_id"], sub["id"])
             elif paid and sub["id"] in about:
                 may |= set(self.plans[sub["id"]])
+        # While Vipps does not have the stored agreement, the nightly job fails and ends nothing, not
+        # even an earlier paid period that is over. A person has to look.
+        stuck = T.VIPPS.get(t["vipps_agreement_id"]) == "GONE"
         for a, x in self.agreements.items():
             if x.get("started"):
-                if T.VIPPS[a] == "ACTIVE" or not x.get("over"):
+                if T.VIPPS[a] == "ACTIVE" or not x.get("over") or stuck and x["known"]:
                     may.add(x["plan"])
-                if T.VIPPS[a] == "ACTIVE" and x["known"]:
+                stored = a == t["vipps_agreement_id"] and not t["vipps_pending_plan"]
+                if x["known"] and (T.VIPPS[a] == "ACTIVE" or T.VIPPS[a] == "GONE" and stored and not x.get("over")):
                     must = x["plan"]
         if self.invoice_plan:
             may.add(self.invoice_plan)
@@ -378,7 +410,8 @@ class Machine(T._BothFronts):
         steps = [self.start] * 6 + [self.pay] * 6 + [self.deliver] * 5 + [
             self.answer_in_vipps, self.first_debit, self.portal, self.subscription_ends, self.stop_vipps, self.nightly,
             self.something_in_between, self.by_hand] * 3 + [
-            self.renewal, self.deliver_again, self.vipps_page, self.month_passes, self.outage] * 2 + [
+            self.renewal, self.deliver_again, self.vipps_page, self.month_passes, self.outage, self.another_app,
+            self.vipps_forgets] * 2 + [
             self.stripe_page, self.page_times_out]
         try:
             done = 0
