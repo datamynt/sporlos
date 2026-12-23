@@ -18,7 +18,7 @@ def body(base: str) -> str:
 and AI tools. It is safe to share a key with an AI assistant: the API only returns
 <b>totals</b>, never single records. There are no IP addresses or cookies to look up,
 and the visit hash changes every night, so nobody can be followed over time
-(<a href="/personvern">see the privacy notice (Norwegian)</a>).</p>
+(<a href="/personvern">see the privacy notice</a>).</p>
 
 <h2>Get started</h2>
 <p>Create a key under “API access” on the <a href="/app">dashboard</a>, and send it as a Bearer token:</p>

@@ -158,7 +158,7 @@ TEXT: dict[str, tuple[str, str]] = {
     "app.dpa_accept": ("Godta versjon {version}", "Accept version {version}"),
     "app.dpa_card": (
         "<div class=card><b>Databehandleravtale</b><p class=fine style=\"margin:.5rem 0 0\">{state} <a href=\"/databehandleravtale\">Les eller skriv ut</a> · signert eksemplar på <a href=\"mailto:post@sporlos.no\">post@sporlos.no</a>.</p></div>",
-        "<div class=card><b>Data processing agreement</b><p class=fine style=\"margin:.5rem 0 0\">{state} <a href=\"/databehandleravtale\">Read or print it (Norwegian)</a> · for a signed copy, write to <a href=\"mailto:post@sporlos.no\">post@sporlos.no</a>.</p></div>"),
+        "<div class=card><b>Data processing agreement</b><p class=fine style=\"margin:.5rem 0 0\">{state} <a href=\"/databehandleravtale\">Read or print it</a> · for a signed copy, write to <a href=\"mailto:post@sporlos.no\">post@sporlos.no</a>.</p></div>"),
     "app.sso_linked": ("koblet", "connected"),
     "app.sso_connect": ("Koble til {name}", "Connect {name}"),
     "app.sso.done": (
@@ -228,10 +228,10 @@ TEXT: dict[str, tuple[str, str]] = {
     # ── auth ──────────────────────────────────────────────────────────────────
     "auth.accept_terms": (
         "Ved å opprette konto godtar du <a href=\"/vilkar\">salgsbetingelsene</a> og <a href=\"/databehandleravtale\">databehandleravtalen</a>.",
-        "By creating an account you accept the <a href=\"/vilkar\">terms (Norwegian)</a> and the <a href=\"/databehandleravtale\">data processing agreement (Norwegian)</a>."),
+        "By creating an account you accept the <a href=\"/vilkar\">terms</a> and the <a href=\"/databehandleravtale\">data processing agreement</a>."),
     "auth.accept_terms_login": (
         "Første gang med Google eller Microsoft? Da oppretter vi en konto, og du godtar <a href=\"/vilkar\">salgsbetingelsene</a> og <a href=\"/databehandleravtale\">databehandleravtalen</a>.",
-        "First time with Google or Microsoft? We will create an account for you, and by continuing you accept the <a href=\"/vilkar\">terms (Norwegian)</a> and the <a href=\"/databehandleravtale\">data processing agreement (Norwegian)</a>."),
+        "First time with Google or Microsoft? We will create an account for you, and by continuing you accept the <a href=\"/vilkar\">terms</a> and the <a href=\"/databehandleravtale\">data processing agreement</a>."),
     "auth.continue_with_word": ("Fortsett med ", "Continue with "),
     "auth.or": ("eller", "or"),
     "auth.sso.failed": (

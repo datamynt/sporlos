@@ -49,6 +49,7 @@ from app import api, apidocs_en, assist, blogg, botcount, burst, dpa, icons, inn
 from app import brand as brands
 from app import i18n
 from app import landing as trackless_landing
+from app import legal_en
 from app import export as data_export
 from app.auth import check_token, hash_password, verify_password
 from app.datacenter import datacenter_asn, datacenter_name
@@ -1357,7 +1358,7 @@ def _site_footer(brand) -> str:
     def links(*pairs) -> str:
         return "".join(f'<a class=foot-link href="{h}">{T(k)}</a>' for h, k in pairs)
 
-    if lang == "en":  # only pages that exist in English; the legal pages say that they do not
+    if lang == "en":  # only pages that exist in English
         product = links(("/#product", "nav.product"), ("/#privacy", "nav.privacy"), ("/#pricing", "footer.link.pricing"))
         reading = ""
     else:
@@ -3567,6 +3568,12 @@ Annen plattform? Lim inn <a href="/integrasjoner">sporingskoden</a> i temaet.</p
     )
 
 
+_LEGAL_CSS = """h1{font-size:2rem;letter-spacing:-.02em}h2{font-size:1.15rem;margin-top:2rem}
+table{border-collapse:collapse;width:100%}td{padding:.3rem .5rem;border-bottom:1px solid var(--line);vertical-align:top}
+.muted{font-size:.85rem}
+@media print{nav,footer,.no-print{display:none!important}body{background:#fff;color:#000}}"""
+
+
 def _legal(request, title, inner, path="", desc="",
            footer="Sist oppdatert 2026-09-30."):
     canon = f'<link rel="canonical" href="https://sporlos.no{path}">' if path else ""
@@ -3578,10 +3585,7 @@ def _legal(request, title, inner, path="", desc="",
 {meta_desc}{canon}
 {_BRAND_HEAD}
 <style>{_BRAND_CSS}{_CHROME_CSS}
-h1{{font-size:2rem;letter-spacing:-.02em}}h2{{font-size:1.15rem;margin-top:2rem}}
-table{{border-collapse:collapse;width:100%}}td{{padding:.3rem .5rem;border-bottom:1px solid var(--line);vertical-align:top}}
-.muted{{font-size:.85rem}}
-@media print{{nav,footer,.no-print{{display:none!important}}body{{background:#fff;color:#000}}}}</style>
+{_LEGAL_CSS}</style>
 {_SELF_SNIPPET}
 <div class=wrap>
 {_site_nav(request)}
@@ -3591,6 +3595,29 @@ table{{border-collapse:collapse;width:100%}}td{{padding:.3rem .5rem;border-botto
 {footer}</p>
 </div></div>
 {_SITE_FOOTER}"""
+    )
+
+
+def _legal_en(request, title, inner, path, desc, footer=f"Last updated {legal_en.UPDATED}."):
+    """A legal page on the Trackless front. The texts are in app/legal_en.py."""
+    brand = brands.current()
+    return HTMLResponse(
+        f"""<!doctype html><html lang={brand.lang}><meta charset=utf-8>
+<title>{title} — {brand.name}</title>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<meta name="description" content="{desc}"><link rel="canonical" href="https://{brand.domain}{path}">
+{_BRAND_HEAD}
+<style>{_BRAND_CSS}{_CHROME_CSS}{_LEGAL_CSS}
+.content{{max-width:760px}}</style>
+{_self_snippet(brand)}
+<div class=wrap>
+{_site_nav(request)}
+<div class=content>
+{inner}
+<p class=muted style="margin-top:3rem">Datamynt AS · org. no. 936 017 207 · Maridalsveien 163, 0461 Oslo, Norway · {brand.contact_email}<br>
+{footer}</p>
+</div></div>
+{_site_footer(brand)}"""
     )
 
 
@@ -3816,6 +3843,10 @@ så ser vi på det.</p>
 
 
 async def databehandleravtale(request):
+    if (brand := brands.current()) is brands.TRACKLESS:
+        return _legal_en(request, "Data processing agreement", legal_en.dpa(brand.contact_email), "/databehandleravtale",
+                         "The data processing agreement for Trackless (GDPR Art. 28). Data in Norway, no sub-processors.",
+                         f"Data processing agreement version {legal_en.DPA_VERSION} · valid from {legal_en.DPA_VALID_FROM}")
     return _legal(
         request,
         "Databehandleravtale",
@@ -3827,6 +3858,9 @@ async def databehandleravtale(request):
 
 
 async def vilkar(request):
+    if (brand := brands.current()) is brands.TRACKLESS:
+        return _legal_en(request, "Terms of service", legal_en.terms(brand.contact_email), "/vilkar",
+                         "Terms of service for the web analytics service Trackless, for businesses.")
     return _legal(
         request,
         "Salgsbetingelser",
@@ -3913,6 +3947,11 @@ Avtalen reguleres av norsk rett.</p>""",
 
 
 async def personvern(request):
+    if (brand := brands.current()) is brands.TRACKLESS:
+        return _legal_en(request, "Privacy notice",
+                         legal_en.privacy(brand.contact_email, bool(_self_snippet(brand))), "/personvern",
+                         "How Trackless handles personal data: no stored IP addresses, no tracking cookies "
+                         "and a visit hash that is replaced every night.")
     return _legal(
         request,
         "Personvernerklæring",
@@ -4338,7 +4377,7 @@ async def llms_txt(request):
 
 
 # The public pages that exist in English. Add a page here when it is translated.
-_TRACKLESS_PAGES = ["/", "/demo", "/signup", "/utviklere"]
+_TRACKLESS_PAGES = ["/", "/demo", "/signup", "/utviklere", "/vilkar", "/personvern", "/databehandleravtale"]
 
 
 async def sitemap(request):
