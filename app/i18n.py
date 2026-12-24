@@ -178,6 +178,7 @@ EN: dict[str, str] = {
     "footer.contact": "Contact",
     "footer.legal": "Legal",
     "footer.link.pricing": "Pricing",
+    "footer.link.faq": "Questions and answers",
     "footer.link.status": "Service status ↗",
     "footer.link.source": "Open source ↗",
     "footer.link.privacy": "Privacy",

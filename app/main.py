@@ -50,7 +50,7 @@ from app import trackless_billing as tb
 from app import brand as brands
 from app import i18n
 from app import landing as trackless_landing
-from app import legal_en
+from app import faq_en, legal_en
 from app import export as data_export
 from app.auth import check_token, hash_password, verify_password
 from app.datacenter import datacenter_asn, datacenter_name
@@ -633,9 +633,8 @@ _FAQ = [
 ]
 
 
-async def sporsmal(request):
-    """SEO-side: spørsmålene folk faktisk googler, med ærlige svar + FAQPage-schema."""
-    ld = json.dumps(
+def _faq_ld(faq) -> str:
+    return json.dumps(
         {
             "@context": "https://schema.org",
             "@type": "FAQPage",
@@ -645,11 +644,22 @@ async def sporsmal(request):
                     "name": q,
                     "acceptedAnswer": {"@type": "Answer", "text": a},
                 }
-                for q, a in _FAQ
+                for q, a in faq
             ],
         },
         ensure_ascii=False,
     )
+
+
+async def sporsmal(request):
+    """SEO-side: spørsmålene folk faktisk googler, med ærlige svar + FAQPage-schema."""
+    if brands.current() is brands.TRACKLESS:
+        faq = faq_en.items()
+        inner = f"<h1>{faq_en.TITLE}</h1>" + "".join(
+            f"<h2>{escape(q)}</h2>\n<p>{escape(a)}</p>" for q, a in faq
+        ) + f'<script type="application/ld+json">{_faq_ld(faq)}</script>'
+        return _legal_en(request, faq_en.TITLE, inner, "/sporsmal", faq_en.DESC, footer="")
+    ld = _faq_ld(_FAQ)
     items = "".join(
         f"<details><summary>{escape(q)}</summary><p>{escape(a)}</p></details>" for q, a in _FAQ
     )
@@ -1373,7 +1383,7 @@ def _site_footer(brand) -> str:
 
     if lang == "en":  # only pages that exist in English
         product = links(("/#product", "nav.product"), ("/#privacy", "nav.privacy"), ("/#pricing", "footer.link.pricing"))
-        reading = ""
+        reading = links(("/sporsmal", "footer.link.faq"))
     else:
         product = links(("/demo", "footer.link.demo"), ("/#priser", "footer.link.pricing"),
                         ("/google-analytics-alternativ", "footer.link.vs_ga"),
@@ -4816,7 +4826,8 @@ async def llms_txt(request):
         base = f"https://{brand.domain}"
         return PlainTextResponse(
             f"# {brand.name}\n\n> {i18n.t(brand.lang, 'meta.description')}\n\n"
-            f"## Pages\n- [Home]({base}/)\n- [Demo]({base}/demo)\n- [API]({base}/utviklere)\n"
+            f"## Pages\n- [Home]({base}/)\n- [Demo]({base}/demo)\n"
+            f"- [Questions and answers]({base}/sporsmal)\n- [API]({base}/utviklere)\n"
         )
     return PlainTextResponse(
         "# Sporløs\n\n"
@@ -4840,7 +4851,7 @@ async def llms_txt(request):
 
 
 # The public pages that exist in English. Add a page here when it is translated.
-_TRACKLESS_PAGES = ["/", "/demo", "/signup", "/utviklere", "/vilkar", "/personvern", "/databehandleravtale"]
+_TRACKLESS_PAGES = ["/", "/demo", "/sporsmal", "/signup", "/utviklere", "/vilkar", "/personvern", "/databehandleravtale"]
 
 
 async def sitemap(request):

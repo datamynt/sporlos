@@ -185,3 +185,22 @@ half-edited `.env` goes live at the next unrelated merge. Therefore:
 3. Check `~/sporlos-anchor.log` after the next 03:12 UTC rollup for `crawlers: moved ...` lines.
 Rollback: empty `SPORLOS_CRAWLER_ON_SITES` (or set `SPORLOS_CRAWLER_FILTER=0`) and recreate the
 container; days already moved stay moved. Dry run (read only): `scripts/crawler_dryrun.py`.
+
+## Opening trackless.digital
+Trackless runs in the same app as Sporløs and is picked by the Host header. It stays closed until the
+domain points here. On the day, in this order:
+
+1. DNS: A record for `trackless.digital` and `www.trackless.digital` to the server's public address.
+2. When the names resolve, add this to `/etc/caddy/Caddyfile`, run `caddy validate`, then reload:
+   ```
+   trackless.digital {
+   	reverse_proxy localhost:8080
+   }
+   www.trackless.digital {
+   	redir https://trackless.digital{uri} permanent
+   }
+   ```
+   Before the names resolve, Caddy would only collect failed certificate attempts.
+3. Google and Microsoft login need no new address: the provider only sees Datamynt ID's callback.
+4. `TRACKLESS_SITE_ID` in `.env` makes Trackless count its own visitors, and the privacy notice then says so.
+5. Make one real purchase and refund it. Check the invoice number, the VAT line and the receipt.
