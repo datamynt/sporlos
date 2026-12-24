@@ -7,10 +7,12 @@ Run ONE FILE PER PROCESS:
 from __future__ import annotations
 
 import inspect
+import json
 import os
 import re
 import tempfile
 import unittest
+from html import unescape
 from unittest import mock
 
 _TMP_DB = tempfile.NamedTemporaryFile(prefix="sporlos_test_", suffix=".db", delete=False)
@@ -50,6 +52,26 @@ class LegalEnTest(unittest.TestCase):
             text = re.sub(r"(?s)<(style|script|svg)\b.*?</\1>|<[^>]+>", " ", html)
             self.assertNotRegex(text, r"(?i)\b(ikke|personvern|vilkår|nettsted|og|deg)\b", path)
             self.assertIn(brand.TRACKLESS.contact_email, text)
+
+    def test_the_questions_page_is_english_and_matches_its_search_data(self):
+        html = _get("/sporsmal")
+        self.assertRegex(html, r'<html lang="?en')
+        self.assertIn('href="https://trackless.digital/sporsmal"', html)
+        ld = json.loads(re.search(r'(?s)<script type="application/ld\+json">(.*?)</script>', html).group(1))
+        visible = unescape(re.sub(r"(?s)<(style|script|svg)\b.*?</\1>|<[^>]+>", " ", html))
+        self.assertGreaterEqual(len(ld["mainEntity"]), 5)
+        for q in ld["mainEntity"]:
+            self.assertIn(q["name"], visible)
+            self.assertIn(q["acceptedAnswer"]["text"], visible)
+        self.assertNotRegex(visible, r"(?i)[æøå]|\b(ikke|personvern|vilkår|nettsted|og|deg)\b")
+        self.assertIn("deleted after 90 days", visible)
+        self.assertIn("/sporsmal", _get("/sitemap.xml"))
+        self.assertIn("/sporsmal", _get("/llms.txt"))
+
+    def test_sporlos_keeps_its_norwegian_questions(self):
+        html = _get("/sporsmal", "sporlos.no")
+        self.assertIn("<h1>Spørsmål og svar</h1>", html)
+        self.assertNotIn("Trackless", html)
 
     def test_sporlos_keeps_the_norwegian_pages(self):
         for path, title in zip(PATHS, ("Salgsbetingelser", "Personvernerklæring", "Databehandleravtale")):
