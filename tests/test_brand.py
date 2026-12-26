@@ -140,6 +140,24 @@ class LandingBrandTest(unittest.TestCase):
                 if path and path != "/":
                     self.assertEqual(self.client.get(path, headers={"Host": "trackless.digital"}).status_code, 200)
 
+    def test_try_free_is_the_trial_and_not_a_purchase(self):
+        # /signup?plan= says that payment comes right after sign-up.
+        self.assertNotIn("/signup?plan=", self.en.text)
+        self.assertEqual(len(re.findall(r'<a [^>]*href="/signup"[^>]*>Try free</a>', self.en.text)), 4)
+
+    def test_norwegian_only_pages_leave_the_trackless_host(self):
+        for path in ("/integrasjoner", "/integrasjoner/" + next(iter(main._GUIDES)), "/shopify", "/blogg", "/blogg/rss.xml",
+                     "/google-analytics-alternativ"):
+            with self.subTest(path=path):
+                r = self.client.get(path, headers={"Host": "trackless.digital"}, follow_redirects=False)
+                self.assertEqual((r.status_code, r.headers.get("location")), (302, "https://sporlos.no" + path))
+                r = self.client.get(path, headers={"Host": "sporlos.no"}, follow_redirects=False)
+                self.assertEqual(r.status_code, 200)
+
+    def test_the_norwegian_status_page_is_only_linked_from_sporlos(self):
+        self.assertNotIn("status.sporlos.no", self.en.text)
+        self.assertIn("status.sporlos.no", self.no.text)
+
     def test_every_trackless_page_shares_one_frame(self):
         for path in ("/", "/login", "/signup"):
             h = self.client.get(path, headers={"Host": "trackless.digital"}).text

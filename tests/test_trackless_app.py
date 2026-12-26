@@ -18,6 +18,7 @@ import time
 import unittest
 import zipfile
 from html import unescape
+from unittest import mock
 
 _TMP_DB = tempfile.NamedTemporaryFile(prefix="sporlos_trackless_", suffix=".db", delete=False)
 _TMP_DB.close()
@@ -114,6 +115,28 @@ class TracklessAccountTest(_Norwegian):
                      "/betal?plan=vekst", "/betal/faktura?plan=vekst", "/utviklere"):
             with self.subTest(path=path):
                 self.assert_page(self.c, path)
+
+    def test_amounts_keep_their_cents_in_english_only(self):
+        # Three orders of 49.50 were shown as 148 EUR.
+        for host, want in (("trackless.digital", ["148.50 EUR", "1,198 EUR", "0 EUR"]),
+                           ("sporlos.no", ["148 EUR", "1\u00a0198 EUR", "0 EUR"])):
+            with self.subTest(host=host), brand.use(brand.host_brand(host)):
+                self.assertEqual([main._fmt_kr(c, "EUR") for c in (14850, 119800, 0)], want)
+                self.assertEqual([summary._kr(c, "EUR") for c in (14850, 119800, 0)], want)
+
+    def test_nobody_is_sent_to_a_connect_button_that_is_not_there(self):
+        with mock.patch.object(main, "_HAS_GOOGLE", False):
+            html = self.c.get("/app/seo").text
+        self.assertIn("Search data is not connected", html)
+        self.assertNotIn("connect Google Search Console", html)
+        with mock.patch.object(main, "_HAS_GOOGLE", True):
+            self.assertIn("connect Google Search Console", self.c.get("/app/seo").text)
+
+    def test_api_docs_do_not_assume_kroner(self):
+        html = self.c.get("/utviklere").text
+        self.assertIn("currency: 'EUR'", html)
+        self.assertIn("Always send the currency", html)
+        self.assertNotIn("currency: 'NOK'", html)
 
     def test_robot_section_has_its_heading_in_both_fronts(self):
         for host, heading in (("trackless.digital", "Robots and AI agents"), ("sporlos.no", "Roboter og KI-agenter")):

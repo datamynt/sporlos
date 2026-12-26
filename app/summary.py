@@ -50,7 +50,10 @@ def _pct(x, places: int = 1) -> str:
 
 
 def _kr(cents, currency: str = "NOK") -> str:
-    return f"{_n(round((cents or 0) / 100))} {T('fmt.kr') if currency == 'NOK' else currency}"
+    cents = cents or 0
+    # The same rule as _fmt_kr in app/main.py: English pages keep the cents when there are any.
+    amount = f"{cents / 100:,.2f}" if i18n.english() and round(cents) % 100 else _n(round(cents / 100))
+    return f"{amount} {T('fmt.kr') if currency == 'NOK' else currency}"
 
 
 def _dmy(iso: str) -> str:
