@@ -894,6 +894,12 @@ TEXT: dict[str, tuple[str, str]] = {
         "Printable report (PDF through your browser)"),
     "site.report": ("Rapport", "Report"),
     "site.show_code": ("Vis sporingskode", "Show the tracking code"),
+    "site.stub": (
+        "<p class=muted style=\"font-size:.82rem;margin:.7rem 0 .3rem\">Kaller siden din <code>sporlos()</code> selv, for kjøp eller egne hendelser? Lim inn denne linja over koden. Da blir kall som kommer før skriptet er lastet, også med.</p><pre style=\"white-space:pre-wrap;word-break:break-all\">{stub}</pre><p class=muted style=\"font-size:.82rem;margin:.5rem 0 0\">Har du allerede lagt inn koden? Den gamle virker som før. Ha bare én av dem på siden, ellers telles besøk dobbelt.</p>",
+        "<p class=muted style=\"font-size:.82rem;margin:.7rem 0 .3rem\">Does your page call <code>sporlos()</code> itself, for purchases or your own events? Paste this line above the code. Calls made before the script has loaded are then counted too.</p><pre style=\"white-space:pre-wrap;word-break:break-all\">{stub}</pre><p class=muted style=\"font-size:.82rem;margin:.5rem 0 0\">Is the code already on your site? The old one works as before. Keep only one of them on the page, or visits are counted twice.</p>"),
+    "api.stub": (
+        "<p>Kaller du <code>sporlos()</code> mens siden lastes, legger du denne linja over sporingskoden. Kallene venter da til skriptet er lastet, og telles én gang:</p><pre>{stub}</pre>",
+        "<p>If you call <code>sporlos()</code> while the page is loading, put this line above the tracking code. The calls then wait until the script has loaded, and are counted once:</p><pre>{stub}</pre>"),
     # ── sum ───────────────────────────────────────────────────────────────────
     "sum.last_days": ("siste {n} dager", "last {n} days"),
     "sum.dims.page": ("Sider", "Pages"),

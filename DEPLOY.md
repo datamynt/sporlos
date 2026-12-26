@@ -44,11 +44,18 @@ docker compose -f docker-compose.prod.yml exec app \
 ## Ta i bruk på et nettsted
 Lim snippet fra `create-site` inn på siden, men pek `data-api` på ditt domene:
 ```html
-<script defer
+<script async
   data-site="DIN_PUBLIC_ID"
   data-api="https://analytics.dittdomene.no/api/event"
   src="https://analytics.dittdomene.no/sporlos.js"></script>
 ```
+If the page calls `sporlos()` itself (purchases, own events), put this line above it. Calls made before
+the script has loaded are then kept and counted once:
+```html
+<script>window.sporlos=window.sporlos||function(){(window.sporlos.q=window.sporlos.q||[]).push(arguments)}</script>
+```
+Pages that already have the older snippet with `defer` keep working. Do not add both.
+
 Dashboard: `https://analytics.dittdomene.no/?site=DIN_PUBLIC_ID`
 
 ## Drift

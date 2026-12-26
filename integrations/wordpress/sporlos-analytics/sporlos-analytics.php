@@ -3,7 +3,7 @@
  * Plugin Name: Sporløs Analytics
  * Plugin URI: https://sporlos.no
  * Description: Cookieløs webanalyse fra Sporløs, uten samtykkebanner. Legger inn sporingskoden på alle offentlige sider.
- * Version: 1.1.0
+ * Version: 1.2.0
  * Author: Datamynt AS
  * Author URI: https://datamynt.no
  * License: GPLv2 or later
@@ -128,7 +128,13 @@ function sporlos_settings_page()
     <?php
 }
 
-/** Snippet på offentlige sider — enqueued etter WP-reglene, defer-strategi. */
+/**
+ * Kept in front of the tracker: calls to sporlos() made before the script has loaded wait
+ * in a queue. The tracker replays them, in order, after the pageview.
+ */
+const SPORLOS_QUEUE_STUB = 'window.sporlos=window.sporlos||function(){(window.sporlos.q=window.sporlos.q||[]).push(arguments)};';
+
+/** The tracking code on public pages. `async`, so a slow Sporløs server never holds up the page. */
 function sporlos_enqueue_script()
 {
     $site_id = get_option('sporlos_site_id', '');
@@ -144,8 +150,9 @@ function sporlos_enqueue_script()
         $base . '/sporlos.js',
         array(),
         null, // ekstern, versjonsløs — cache styres av Sporløs-serveren
-        array('strategy' => 'defer', 'in_footer' => false)
+        array('strategy' => 'async', 'in_footer' => false)
     );
+    wp_add_inline_script('sporlos-analytics', SPORLOS_QUEUE_STUB, 'before');
 }
 add_action('wp_enqueue_scripts', 'sporlos_enqueue_script');
 
@@ -311,8 +318,9 @@ add_action('woocommerce_thankyou', 'sporlos_woo_thankyou', 10, 1);
 /**
  * Skriver kjøpet i footer. wp_add_inline_script() duger ikke her: trackeren
  * skrives ut i <head>, og woocommerce_thankyou kjører først i innholdet, så
- * «etter»-skriptet ville aldri blitt skrevet ut. Trackeren er defer og har ingen
- * kø, så kallet venter til den er lastet (DOMContentLoaded kommer etter defer).
+ * «etter»-skriptet ville aldri blitt skrevet ut. The tracker is async, so the call goes
+ * into the queue when the tracker has not loaded yet, and straight through when it has.
+ * The stub is repeated here in case another plugin has moved the one in <head>.
  */
 function sporlos_woo_print_purchase()
 {
@@ -324,9 +332,7 @@ function sporlos_woo_print_purchase()
     if (!$json) {
         return;
     }
-    $js = '(function(){var d=' . $json . ',done=false;'
-        . 'function go(){if(done||typeof window.sporlos!=="function"){return;}done=true;window.sporlos("purchase",d);}'
-        . 'go();if(!done){document.addEventListener("DOMContentLoaded",go);window.addEventListener("load",go);}})();';
+    $js = SPORLOS_QUEUE_STUB . 'window.sporlos("purchase",' . $json . ');';
     wp_print_inline_script_tag($js, array('id' => 'sporlos-purchase'));
 }
 add_action('wp_footer', 'sporlos_woo_print_purchase', 99);

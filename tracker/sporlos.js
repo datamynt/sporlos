@@ -1,21 +1,22 @@
-/* Sporløs tracker — cookieløs, ingen localStorage, ingen fingerprint.
- * Bygg inn:  <script defer data-site="PUBLIC_ID" src="https://.../sporlos.js"></script>
- * Or embed with `async`, so an unreachable analytics host never holds up the page's
- * DOMContentLoaded. A site that calls sporlos() before the script has loaded adds
- * this stub first; the tracker replays the queued calls, in order, after the pageview:
+/* Sporløs tracker: no cookies, no localStorage, no fingerprinting.
+ * Embed:  <script async data-site="PUBLIC_ID" src="https://.../sporlos.js"></script>
+ * With `async`, an unreachable analytics host never holds up the page's DOMContentLoaded.
+ * Pages that have it with `defer` keep working. A site that calls sporlos() before the
+ * script has loaded adds this stub first, and the tracker replays the queued calls, in
+ * order, after the pageview:
  *   <script>window.sporlos=window.sporlos||function(){(window.sporlos.q=window.sporlos.q||[]).push(arguments)}</script>
- * Sender kun: site-id, sti, referrer-kilde + hvitlistede utm_*-kampanjeparametre.
- * Ingen PII, ingen samtykke nødvendig. Sender ingenting ved Global Privacy Control
- * eller Do Not Track. Automated browsers (navigator.webdriver) are flagged wd:1 and
- * counted as robots, never as visitors.
- * Åpen kildekode (MIT): https://github.com/datamynt/sporlos-tracker */
+ * Sends only: site id, path, referrer and the whitelisted utm_* campaign parameters, plus
+ * the events the site itself reports. Never the query string. Sends nothing when the browser
+ * asks for Global Privacy Control or Do Not Track. Automated browsers (navigator.webdriver)
+ * are flagged wd:1 and counted as robots, never as visitors.
+ * Open source (MIT): https://github.com/datamynt/sporlos-tracker */
 (function () {
   var s = document.currentScript;
   var site = s && s.getAttribute("data-site");
   var endpoint = (s && s.getAttribute("data-api")) || "/api/event";
   if (!site) return;
 
-  // Kampanjeparametre: KUN hvitlistede utm_*-nøkler — aldri hele query-strengen.
+  // Campaign parameters: ONLY the whitelisted utm_* keys, never the whole query string.
   var utm = {};
   try {
     var q = new URLSearchParams(location.search);
@@ -23,7 +24,7 @@
       var v = q.get("utm_" + k);
       if (v) utm[k] = v.slice(0, 120);
     });
-  } catch (e) { /* eldre nettlesere: dropp kampanjedata, mål resten */ }
+  } catch (e) { /* older browsers: drop the campaign, count the rest */ }
 
   // A visitor who has asked not to be tracked is not counted: Global Privacy
   // Control, or Do Not Track (including the old window.doNotTrack and IE's
@@ -54,7 +55,7 @@
       var b = {
         s: site,
         n: name,
-        p: location.pathname,        // ingen query-string => ingen utilsiktet PII
+        p: location.pathname,        // no query string, so no personal data by accident
         r: ref,
         us: utm.source || null,
         um: utm.medium || null,
@@ -63,13 +64,13 @@
       if (extra) for (var k in extra) b[k] = extra[k];
       if (wd) b.wd = 1;
       var body = JSON.stringify(b);
-      // sendBeacon overlever sidebytte og blokkerer ikke navigasjon
+      // sendBeacon survives a page change and does not hold up navigation
       if (navigator.sendBeacon) {
         navigator.sendBeacon(endpoint, body);
       } else {
         fetch(endpoint, { method: "POST", body: body, keepalive: true });
       }
-    } catch (e) { /* analytics skal aldri knekke siden */ }
+    } catch (e) { /* analytics must never break the page */ }
   }
 
   function pageview(force) {
@@ -81,7 +82,7 @@
     send("pageview");
   }
 
-  // SPA-støtte: re-send ved history-navigasjon
+  // Single-page apps: send again on history navigation
   var push = history.pushState;
   history.pushState = function () {
     push.apply(this, arguments);
@@ -92,9 +93,9 @@
   // but the visitor is looking at the page again.
   addEventListener("pageshow", function (e) { if (e.persisted) pageview(true); });
 
-  // E-handel: beløp i KRONER inn, øre (heltall) over ledningen. Kun beløp og
-  // produktnavn — det finnes ikke felt for ordre-ID eller kundedata, og du skal
-  // heller ikke sende dem (unngå ordrenummer/personaliserte navn i name-feltet).
+  // E-commerce: whole amounts in (1198 or 49.50), hundredths as an integer on the wire.
+  // Only amounts and product names. There are no fields for order IDs or customer data,
+  // so do not put order numbers or personalised names in the name field.
   //   sporlos("purchase", {revenue: 1198, currency: "NOK", payment: "vipps",
   //     items: [{name: "eSIM Europa 10 GB", qty: 1, price: 599}]});
   function money(v) {
@@ -126,12 +127,12 @@
 
   // Calls made through the async stub before this script loaded.
   var queued = window.sporlos && window.sporlos.q;
-  // Egendefinerte hendelser: sporlos("signup") fra kundens egen kode.
-  // Også auto: klikk på elementer med data-sporlos-event="navn".
+  // Custom events: sporlos("signup") from the site's own code.
+  // Also automatic: clicks on elements with data-sporlos-event="name".
   window.sporlos = function (name, data) {
     if (!name) return;
     var extra = null;
-    try { extra = ecom(data); } catch (e) { /* ugyldig data ⇒ send hendelsen uten */ }
+    try { extra = ecom(data); } catch (e) { /* invalid data: send the event without it */ }
     send(String(name), extra);
   };
   document.addEventListener("click", function (e) {

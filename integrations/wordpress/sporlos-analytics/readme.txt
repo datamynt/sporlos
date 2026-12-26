@@ -3,20 +3,19 @@ Contributors: datamynt
 Tags: analytics, privacy, cookieless, statistics, gdpr
 Requires at least: 6.3
 Tested up to: 7.0
-Stable tag: 1.1.0
+Stable tag: 1.2.0
 Requires PHP: 7.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Cookieless, consent-free web analytics — no cookie banner needed. Privacy-first, hosted in Norway, open source tracker.
+Web analytics without cookies. No IP addresses stored, hosted in Norway, open source tracker.
 
 == Description ==
 
 Sporløs measures your website without cookies and without storing IP addresses,
-and it keeps as little data as possible. Because nothing is ever stored or read on
-the visitor's device, no consent is required under the EU ePrivacy rules and the
-Norwegian Electronic Communications Act — which means **you can remove your
-cookie banner**.
+and it keeps as little data as possible. Nothing is stored on the visitor's device.
+The rules on consent differ between countries, so check what applies where your
+visitors are. If your site uses other cookies, you still need a banner for those.
 
 * No cookies, nothing written to the browser
 * No IP addresses stored
@@ -49,8 +48,9 @@ Settings → Sporløs → "Spor WooCommerce-kjøp".
 
 = Do I need a cookie banner? =
 
-No. Sporløs never stores or reads anything on the visitor's device, so consent
-is not required.
+Not for cookies from Sporløs, because it sets none. Whether measuring visits needs
+consent in other ways differs between countries, so check the rules where your
+visitors are. Other tools on your site may need a banner of their own.
 
 = Are logged-in users tracked? =
 
@@ -101,6 +101,11 @@ Yes. The plugin only uses the WooCommerce order API and declares compatibility
 with High-Performance Order Storage.
 
 == Changelog ==
+
+= 1.2.0 =
+* The tracking script loads with `async` instead of `defer`, so a slow or unreachable analytics server never holds up your page.
+* Calls to `sporlos()` made before the script has loaded, including WooCommerce purchases, wait in a queue and are counted once. Self-hosted servers must run a version from December 2026 or later for this.
+* Wording: the readme no longer says that consent is never needed.
 
 = 1.1.0 =
 * New: WooCommerce purchase tracking. One `purchase` event per paid order (Processing or Completed) from the order confirmation page: total, currency, product names, quantity, unit price and payment method code. Never order numbers or customer data. Each order is reported once.

@@ -180,7 +180,7 @@ def main_html(brand) -> str:
 <img class=ink src="{_plate("cairn")}" width=1224 height=570 loading=lazy alt="Ink drawing of a tall stone cairn beside boot prints in the snow."></div></section>
 
 <section class=sec style="padding-top:0"><div class=wrap><h2>One line, and you are measuring</h2><p class=m style="margin-top:14px;max-width:42em">Paste it into the head of your site. The script is about 1 kB. It works with WordPress, Shopify, Wix, Squarespace, Webflow, Ghost and Framer.</p>
-<pre><code>&lt;script defer data-site="<u>YOUR_SITE_ID</u>" data-api="https://{brand.domain}/api/event" src="https://{brand.domain}/sporlos.js"&gt;&lt;/script&gt;</code></pre></div></section>
+<pre><code>&lt;script async data-site="<u>YOUR_SITE_ID</u>" data-api="https://{brand.domain}/api/event" src="https://{brand.domain}/sporlos.js"&gt;&lt;/script&gt;</code></pre></div></section>
 
 <section class=sec id=pricing style="padding-top:0"><div class=wrap><h2>Every plan has every feature</h2><p class=m style="margin-top:14px;max-width:42em">You pay for page views and number of sites. If you go over, we keep measuring and tell you. You never get a surprise bill.</p>
 <table class=pl>{_plans(brand)}</table>

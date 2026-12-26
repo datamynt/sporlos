@@ -9,9 +9,12 @@ Run ONE FILE PER PROCESS:
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 import time
 import unittest
+from html import unescape
+from pathlib import Path
 
 _TMP_DB = tempfile.NamedTemporaryFile(prefix="sporlos_test_", suffix=".db", delete=False)
 _TMP_DB.close()
@@ -23,7 +26,7 @@ os.environ["IDP_MICROSOFT_ID"] = "idp-microsoft"
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from app import mailer, main, store  # noqa: E402
+from app import mailer, main, snippet, store  # noqa: E402
 from app.auth import hash_password  # noqa: E402
 from tests.isolation import isolate_module  # noqa: E402
 
@@ -84,6 +87,30 @@ class UpgradeTest(unittest.TestCase):
         self.assertNotIn("/billing/checkout?plan=", html)
         self.assertNotIn("/billing/vipps/start?plan=", html)
         self.assertNotIn("Faktura/EHF for byrå", html)
+
+
+class InstallCodeTest(unittest.TestCase):
+    """Every place that hands out the tracking code hands out the same one."""
+
+    def test_new_code_is_async_everywhere(self):
+        client = TestClient(main.app)
+        root = Path(main.__file__).resolve().parent.parent
+        places = {
+            "guide": unescape(client.get("/integrasjoner/wix").text),
+            "english front": re.sub(r"</?u>", "", unescape(client.get("/", headers={"Host": "trackless.digital"}).text)),
+            "README": re.sub(r"\s+", " ", (root / "README.md").read_text()),
+            "DEPLOY": re.sub(r"\s+", " ", (root / "DEPLOY.md").read_text()),
+        }
+        for place, text in places.items():
+            with self.subTest(place=place):
+                self.assertRegex(text, r'<script async data-site="[A-Z_]+"')
+                self.assertNotRegex(text, r'<script defer data-site="(?!6LIACtOSP-S7)')
+
+    def test_the_wordpress_plugin_uses_the_same_queue(self):
+        php = (Path(main.__file__).resolve().parent.parent
+               / "integrations/wordpress/sporlos-analytics/sporlos-analytics.php").read_text()
+        self.assertIn(re.sub(r"</?script>", "", snippet.QUEUE_STUB), php)
+        self.assertIn("'strategy' => 'async'", php)
 
 
 if __name__ == "__main__":

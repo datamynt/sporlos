@@ -2,6 +2,8 @@
 
 > Webanalyse uten cookies, uten IP-lagring og uten samtykkebanner — bygget i Norge.
 > Hosted på [sporlos.no](https://sporlos.no), eller kjør den selv (AGPL).
+>
+> **[Read this in English](#english)**. The international edition is called Trackless.
 
 **[Live-demo med ekte tall →](https://sporlos.no/demo)**
 
@@ -39,6 +41,23 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python3 -m app.manage create-site "Test" eksempel.no
 .venv/bin/uvicorn app.main:app                      # http://localhost:8000
 ```
+
+`create-site` skriver ut koden som skal inn på nettstedet:
+
+```html
+<script async data-site="DIN_SITE_ID"
+        data-api="https://analytics.dittdomene.no/api/event"
+        src="https://analytics.dittdomene.no/sporlos.js"></script>
+```
+
+Kaller siden `sporlos()` selv (kjøp, egne hendelser), legger du denne linja over. Kall som
+kommer før skriptet er lastet, blir da med og telles én gang:
+
+```html
+<script>window.sporlos=window.sporlos||function(){(window.sporlos.q=window.sporlos.q||[]).push(arguments)}</script>
+```
+
+Eldre kode med `defer` virker som før.
 
 ## Self-host (produksjon)
 
@@ -84,18 +103,35 @@ men ikke under vårt navn.
 
 ---
 
-## English summary
+## English
 
-Sporløs is consent-free, cookieless web analytics built in Norway. No cookies,
-no stored IPs, no fingerprinting — visitors are counted via a one-way hash of IP
-and user agent with a salt that is replaced and deleted every night, so visits
-cannot be linked across days. Single events are deleted after 90 days; only daily
-totals without the hash are kept (per site and per page, source, country, device and
-so on), for as long as the account exists. No consent banner is required under Norwegian/EU ePrivacy rules,
-so visitors who would have clicked "reject" are measured too (visitors with Do Not
-Track or Global Privacy Control are not counted). Daily aggregates can optionally be sealed with a
-cryptographic hash anchored to a public ledger, making the numbers tamper-
-evident. The codebase is intentionally in Norwegian — it is built for the
-Norwegian market, comments and all. Licensed AGPL-3.0; the tracker script is
-MIT at [datamynt/sporlos-tracker](https://github.com/datamynt/sporlos-tracker).
-Hosted version at [sporlos.no](https://sporlos.no).
+Web analytics without cookies, built and hosted in Norway. The same code runs two sites:
+Sporløs in Norwegian ([sporlos.no](https://sporlos.no)) and Trackless in English.
+
+- **No cookies, no stored IP addresses, no fingerprinting.** Visitors are counted with a one-way
+  hash of the IP address and user agent. The salt is replaced and deleted every night, so visits
+  cannot be linked across days.
+- **Short retention.** Single events are deleted after 90 days. Only daily totals without the hash
+  are kept (per site, page, source, country, device and so on), for as long as the account exists.
+- **Country and region, never city.**
+- **Do Not Track and Global Privacy Control are respected.** Those visitors are not counted.
+- **Consent.** Nothing is stored on the visitor's device. The rules on consent still differ between
+  countries, so check what applies where your visitors are.
+- **Verifiable numbers (optional).** Daily totals can be sealed with a hash in a public ledger, which
+  shows if they are changed afterwards.
+
+Run it locally:
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+.venv/bin/python3 -m app.manage init                     # SQLite, no setup
+.venv/bin/python3 -m app.manage create-site "Test" example.com
+.venv/bin/uvicorn app.main:app                           # http://localhost:8000
+```
+
+`create-site` prints the code to paste into your site. For production (PostgreSQL, Caddy with
+automatic HTTPS), see [DEPLOY.md](DEPLOY.md). Many code comments are still in Norwegian.
+
+Licensed under [AGPL-3.0](LICENSE). The tracking script is published separately under MIT at
+[datamynt/sporlos-tracker](https://github.com/datamynt/sporlos-tracker). The names Sporløs and
+Trackless belong to Datamynt AS.

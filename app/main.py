@@ -58,6 +58,7 @@ from app.geo import country_no
 from app.geo import lookup as geo_lookup
 from app.pathmask import mask_label, mask_path
 from app.privacy import client_ip, truncate_ip, visitor_hash
+from app.snippet import QUEUE_STUB, install_snippet
 from app.useragent import (
     BOT_CLASS_SHORT,
     BOT_CLASS_SHORT_EN,
@@ -1183,6 +1184,8 @@ transition:background .15s,transform .15s,box-shadow .15s}
 .muted{color:var(--muted)}
 """ + _DARK_CSS
 
+# Our own pages keep `defer`: they come from the same server as the script, and /takk
+# reports a purchase on DOMContentLoaded, which waits for a deferred script but not an async one.
 # Sporløs måler sporlos.no med Sporløs — definert ÉN gang, brukt i alle templates.
 def _self_snippet(brand) -> str:
     """The product measuring its own front, one site id per brand so the numbers never mix.
@@ -3955,6 +3958,7 @@ personaliserte produktnavn (gravering o.l.) i navnefeltet. Gjør kallet én gang
 fullført ordre, for eksempel bare når betalingen sender kunden tilbake med en bekreftelse,
 ikke hver gang kvitteringssiden vises. Tallene kommer fra kundens nettleser og er
 veiledende. Bruk ordresystemet, ikke analysen, som regnskapsgrunnlag.</p>
+{_t('api.stub', stub=escape(QUEUE_STUB))}
 
 <h2>Eksempel: spør en KI om tallene dine</h2>
 <p>Lim inn denne siden og nøkkelen din i Claude eller ChatGPT, og be den f.eks.
@@ -4087,10 +4091,7 @@ def _legal_en(request, title, inner, path, desc, footer=f"Last updated {legal_en
 # ── Integrasjonsguider ────────────────────────────────────────────────────
 # Verifiserte «lim inn snippet»-steg per plattform (research-workflow 2026-06-15).
 # WordPress (plugin) + Shopify (pixel) har egne flater; disse er kodefrie lim-inn.
-_SNIPPET_TPL = (
-    '<script defer data-site="DITT_SITE_ID" '
-    'data-api="https://sporlos.no/api/event" src="https://sporlos.no/sporlos.js"></script>'
-)
+_SNIPPET_TPL = install_snippet("DITT_SITE_ID", "https://sporlos.no")
 _GUIDES = {
     "wix": {
         "navn": "Wix",
@@ -6968,8 +6969,7 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
     # Dette er aktiveringssteget; tidligere lå snippeten kun gjemt i en kollapset
     # <details> nederst, og ferske kunder fant den aldri (kunde-klarhets-revisjon).
     _snip = escape(
-        f'<script defer data-site="{public_id}" '
-        f'data-api="{_base()}/api/event" src="{_base()}/sporlos.js"></script>'
+        install_snippet(public_id, _base())
     )
     # Gate på ALL-TIME (aldri mottatt event), ikke periode-tomt — ellers får en
     # etablert site «Steg 2: lim inn koden» igjen i en stille uke (review-funn).
@@ -7253,7 +7253,8 @@ a.pp span{{font-weight:700;font-size:1.15rem}}a.pp small{{color:var(--muted);fon
 </div>
 {blocks}
 <div class="card block"><details><summary>{_t('site.show_code')}</summary>
-<pre>{escape(f'<script defer data-site="{public_id}" data-api="{_base()}/api/event" src="{_base()}/sporlos.js"></script>')}</pre>
+<pre>{escape(install_snippet(public_id, _base()))}</pre>
+{_t('site.stub', stub=escape(QUEUE_STUB))}
 {'' if i18n.english() else _SHOW_CODE_GUIDES}</details></div>
 {public_html}
 {_site_delete_card(request, site, public_id)}

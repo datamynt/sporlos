@@ -22,6 +22,7 @@ import os
 import sys
 
 from app import store
+from app.snippet import QUEUE_STUB, install_snippet
 
 # sporlos.no measures itself (the /demo site). The events behind these are fired by
 # app/main.py: signup_submit, signup_complete, checkout_submit, purchase.
@@ -129,8 +130,8 @@ def main(argv: list[str]) -> int:
         base = f"https://{domain}" if domain and "FYLL_INN" not in domain else "http://localhost:8000"
         print(f"site opprettet: {site['domain']}")
         print(f"  public_id: {site['public_id']}")
-        print(f"  snippet:   <script defer data-site=\"{site['public_id']}\" "
-              f"data-api=\"{base}/api/event\" src=\"{base}/sporlos.js\"></script>")
+        print(f"  snippet:   {install_snippet(site['public_id'], base)}")
+        print(f"  if the page calls sporlos() itself, add this above it:\n             {QUEUE_STUB}")
         print(f"  dashboard: {base}/app?site={site['public_id']}")
         return 0
 
