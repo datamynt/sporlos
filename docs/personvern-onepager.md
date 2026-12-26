@@ -4,7 +4,7 @@
 > vi lagrer og leser ingenting på besøkerens enhet, og vi samler så lite om besøket som mulig.**
 > Derfor trenger nettstedet ditt verken cookie-banner eller samtykke for å bruke oss.
 
-_Versjon 2 (26.10.2026) — produktmateriale, ikke juridisk rådgivning._
+_Versjon 3 (04.01.2027) — produktmateriale, ikke juridisk rådgivning._
 
 ---
 
@@ -82,9 +82,10 @@ er ekte. Fingerprinting eller vedvarende identifikatorer ville endret bildet.)
 Sporløs lagrer og behandler statistikken på **norsk-eid maskinvare i Norge**. All innsamling, all
 behandling og hele den levende databasen ligger der.
 
-**Sikkerhetskopiene ligger også her.** Fra 30.09.2026 tas den nattlige sikkerhetskopien kun til Datamynts
-egne maskiner i Oslo, på to adresser, og gjenopprettes på prøve hver natt. Før det ble en kopi lastet opp til
-Google Cloud Storage i Belgia; den ordningen er avsluttet og kopiene der er slettet. Grunnen: norsk praksis
+**Sikkerhetskopiene ligger også her.** Fra 30.09.2026 tas den nattlige sikkerhetskopien kun til to av
+Datamynts egne maskiner, begge på kontoret i Oslo. Den nyeste kopien gjenopprettes på prøve automatisk, normalt
+hver natt. Det er ingen kopi på en annen adresse. Før 30.09.2026 ble en kopi
+lastet opp til Google Cloud Storage i Belgia; den ordningen er avsluttet og kopiene der er slettet. Grunnen: norsk praksis
 (Datatilsynet, EDPB, KS' standardavtale for kommuner) regner ikke en EØS-*region* hos en US-eid
 skyleverandør som full datasuverenitet, fordi amerikansk lovgivning (FISA 702 / CLOUD Act) kan kreve
 innsyn uavhengig av hvor dataene fysisk ligger.

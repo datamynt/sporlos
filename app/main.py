@@ -3497,6 +3497,10 @@ async def dpa_accept(request):
     user = _user(request)
     if not user:
         return RedirectResponse("/login", status_code=302)
+    # Only the version named on the button: a page left open across a new version would
+    # otherwise record an acceptance of a text the customer has not been offered.
+    if (await request.form()).get("version") != dpa.VERSION:
+        return RedirectResponse("/app#konto", status_code=302)
     store.accept_dpa(user["tid"], dpa.VERSION)
     return RedirectResponse("/app?dpa=ok#konto", status_code=302)
 
@@ -4414,12 +4418,13 @@ async def personvern(request):
         return _legal_en(request, "Privacy notice",
                          legal_en.privacy(brand.contact_email, bool(_self_snippet(brand))), "/personvern",
                          "How Trackless handles personal data: no stored IP addresses, no tracking cookies "
-                         "and a visit hash that is replaced every night.")
+                         "and a visit hash that is replaced every night.",
+                         footer=f"Last updated {legal_en.PRIVACY_UPDATED}.")
     return _legal(
         request,
         "Personvernerklæring",
         path="/personvern",
-        footer="Sist oppdatert 2026-10-26.",
+        footer="Sist oppdatert 2027-01-04.",
         desc="Slik behandler Sporløs personopplysninger: ingen IP-lagring, ingen cookies og en besøks-hash som byttes hver natt.",
         inner="""<h1>Personvernerklæring</h1>
 <p>Denne erklæringen beskriver hvordan Datamynt AS behandler personopplysninger som
@@ -4467,7 +4472,7 @@ art. 6 nr. 1 b) og for support. Vi sender ikke markedsføring uten samtykke.</p>
 
 <h2>4. Databehandlere og lagring</h2>
 <table>
-<tr><td><b>Datamynt AS</b></td><td>Drift — egen server i Oslo, Norge. Ingen ekstern hostingleverandør. Nattlige sikkerhetskopier lagres på egne maskiner i Oslo, på to adresser.</td></tr>
+<tr><td><b>Datamynt AS</b></td><td>Drift — egen server i Oslo, Norge. Ingen ekstern hostingleverandør. Nattlige sikkerhetskopier lagres på to av våre egne maskiner, begge på kontoret i Oslo. Det er ingen kopi på en annen adresse.</td></tr>
 <tr><td><b>Stripe / Vipps</b></td><td>Betaling</td></tr>
 <tr><td><b>Google Workspace</b></td><td>E-post (support og transaksjonsmeldinger til kunder)</td></tr>
 <tr><td><b>Google / Microsoft</b></td><td>Kun hvis du selv velger å logge inn med dem</td></tr>
@@ -6739,6 +6744,7 @@ def dashboard(request):
         else:
             dpa_state = (
                 '<form method=post action="/app/dpa/accept" style="display:inline;margin-right:.6rem">'
+                f'<input type=hidden name=version value="{escape(dpa.VERSION)}">'
                 f'<button class=btn style="padding:.35rem .8rem;font-size:.85rem">{_t("app.dpa_accept", version=escape(dpa.VERSION))}</button></form>'
             )
         dpa_html = (
