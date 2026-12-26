@@ -26,7 +26,7 @@ os.environ.pop("DATABASE_URL", None)
 
 from starlette.testclient import TestClient  # noqa: E402
 
-from app import brand, i18n, i18n_app, mailer, main, notify, store, summary  # noqa: E402
+from app import brand, i18n, i18n_app, mailer, main, notify, snippet, store, summary  # noqa: E402
 from tests.isolation import isolate_module  # noqa: E402
 
 SENT: list[tuple[str, str, str, str]] = []  # (brand name, to, subject, body)
@@ -133,6 +133,9 @@ class TracklessAccountTest(_Norwegian):
         html = self.c.get(f"/app?site={self.site}").text
         self.assertIn("https://trackless.digital/sporlos.js", unescape(html))
         self.assertNotIn("https://sporlos.no/sporlos.js", unescape(html))
+        self.assertIn(f'<script async data-site="{self.site}"', unescape(html))
+        self.assertIn(snippet.QUEUE_STUB, unescape(html))
+        self.assertIn(snippet.QUEUE_STUB, unescape(self.c.get("/utviklere").text))
 
     def test_password_reset_mail(self):
         SENT.clear()

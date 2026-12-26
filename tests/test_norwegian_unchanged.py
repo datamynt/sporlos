@@ -34,7 +34,7 @@ from tests.isolation import isolate_module  # noqa: E402
 FINGERPRINTS = {
     "account": "2f21614a3acca894",
     "ago": "da0c1f5a33bc8873",
-    "api": "79d1de1d9263944b",
+    "api": "2736078f048777f1",
     "app": "177d96050aabaf5a",
     "auth": "ec9db943dd0342b0",
     "bill": "c5ccf54de34dc786",
@@ -64,7 +64,7 @@ FINGERPRINTS = {
     "seo": "a77de8cd433cbe0f",
     "share": "e513598b267f33df",
     "shell": "abf3e29aa94e3552",
-    "site": "2194f978eeef0419",
+    "site": "63016b929a0c9bd8",
     "sum": "5e6f639d770495fe",
     "table": "abcb06acacf9dc33",
     "users": "154a586ffbc291af",

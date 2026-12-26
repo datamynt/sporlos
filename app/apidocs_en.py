@@ -6,6 +6,11 @@ page sits with its markup in ``utviklere`` there. Keep the two in step.
 
 from __future__ import annotations
 
+from html import escape
+
+from app.i18n import T
+from app.snippet import QUEUE_STUB
+
 TITLE = "API — Trackless"
 DESCRIPTION = "Read your numbers through the API, for reports, spreadsheets and AI tools. The API only returns totals."
 
@@ -72,6 +77,7 @@ data</b>, and there are no fields for them. Do not send order numbers or persona
 when the payment sends the customer back with a confirmation, not every time the receipt page is shown.
 The numbers come from the customer’s browser and are a guide. Use your order system, not the
 analytics, as the basis for your accounts.</p>
+{T('api.stub', stub=escape(QUEUE_STUB))}
 
 <h2>Example: ask an AI about your numbers</h2>
 <p>Paste this page and your key into Claude or ChatGPT, and ask it for example to
