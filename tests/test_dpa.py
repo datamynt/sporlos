@@ -94,10 +94,49 @@ class DpaTest(unittest.TestCase):
         c = TestClient(main.app)
         c.post("/login", data={"email": "gammel@example.no", "password": "passord-123"})
         self.assertIn(f"Godta versjon {dpa.VERSION}", c.get("/app").text)
-        r = c.post("/app/dpa/accept", follow_redirects=False)
+        r = c.post("/app/dpa/accept", data={"version": dpa.VERSION}, follow_redirects=False)
         self.assertIn("dpa=ok", r.headers["location"])
         self.assertEqual(store.dpa_status(tid)["dpa_version"], dpa.VERSION)
         self.assertIn("Godtatt", c.get("/app").text)
+
+    def test_new_text_does_not_move_a_customer_who_accepted_an_earlier_version(self):
+        earlier = str(int(dpa.VERSION) - 1)
+        for host, email, button in (("sporlos.no", "forrige@example.no", "Godta versjon"),
+                                    ("trackless.digital", "earlier@example.com", "Accept version")):
+            with self.subTest(host=host):
+                tid, _ = store.create_account("Forrige AS", email, hash_password("passord-123"),
+                                              dpa_version=earlier)
+                accepted_at = store.dpa_status(tid)["dpa_accepted_at"]
+                c = TestClient(main.app, base_url=f"https://{host}")
+                c.post("/login", data={"email": email, "password": "passord-123"})
+                page = c.get("/app").text
+                self.assertIn(f"{button} {dpa.VERSION}", page)
+                self.assertIn(f'name=version value="{dpa.VERSION}"', page)
+                # A page from before the new version has no version field, or the old number.
+                for data in ({}, {"version": earlier}):
+                    r = c.post("/app/dpa/accept", data=data, follow_redirects=False)
+                    self.assertNotIn("dpa=ok", r.headers["location"])
+                    st = store.dpa_status(tid)
+                    self.assertEqual((st["dpa_version"], st["dpa_accepted_at"]), (earlier, accepted_at))
+                c.post("/app/dpa/accept", data={"version": dpa.VERSION})
+                self.assertEqual(store.dpa_status(tid)["dpa_version"], dpa.VERSION)
+
+    def test_backup_text_does_not_claim_a_second_address(self):
+        # Both backup machines stand in the same office.
+        # Change this only when a copy at another address is running and checked.
+        said = {"sporlos.no": ("begge på kontoret i Oslo", "ingen kopi på en annen adresse"),
+                "trackless.digital": ("office in Oslo", "no copy at another address")}
+        for host, needed in said.items():
+            c = TestClient(main.app, base_url=f"https://{host}")
+            for path in ("/personvern", "/databehandleravtale"):
+                text = " ".join(c.get(path).text.split())
+                self.assertNotRegex(text, r"to adresser|two addresses", f"{host}{path}")
+                for phrase in needed:
+                    self.assertIn(phrase, text, f"{host}{path}")
+
+    def test_the_date_in_the_text_is_valid_from(self):
+        year, month, day = dpa.VALID_FROM.split("-")
+        self.assertIn(f"Versjon {dpa.VERSION} · gjelder fra {day}.{month}.{year}", dpa.HTML)
 
     def test_accept_requires_login(self):
         r = TestClient(main.app).post("/app/dpa/accept", follow_redirects=False)

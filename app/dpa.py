@@ -10,11 +10,11 @@ Facts in the appendices must match how the service actually runs (privacy.py,
 the backup chain on b550, the subprocessor list on /personvern).
 """
 
-VERSION = "3"
-VALID_FROM = "2026-10-27"
+VERSION = "4"
+VALID_FROM = "2027-01-04"
 
 HTML = """<h1>Databehandleravtale</h1>
-<p class=muted>Versjon 3 · gjelder fra 27.10.2026 · <a href="#" onclick="window.print();return false">Skriv ut eller lagre som PDF</a></p>
+<p class=muted>Versjon 4 · gjelder fra 04.01.2027 · <a href="#" onclick="window.print();return false">Skriv ut eller lagre som PDF</a></p>
 
 <p>Denne databehandleravtalen («Avtalen») regulerer Datamynts behandling av personopplysninger
 på vegne av Kunden når Kunden bruker webanalysetjenesten Sporløs.</p>
@@ -133,8 +133,9 @@ kobles på tvers av dager.</td></tr>
 <li>Innlogging med passord (lagret som hash) eller Google/Microsoft. Innlogginger kan trekkes tilbake,
 mislykkede forsøk strupes, og ingen økt varer mer enn 30 dager.</li>
 <li>Drift på Datamynts egen server i Oslo, uten ekstern hostingleverandør.</li>
-<li>Nattlige sikkerhetskopier på Datamynts egne maskiner i Oslo, på to adresser, og gjenopprettet på
-prøve hver natt.</li>
+<li>Nattlige sikkerhetskopier på to av Datamynts egne maskiner, begge på kontoret i Oslo. Den nyeste kopien
+gjenopprettes på prøve automatisk, normalt hver natt. Det er ingen kopi på en annen adresse, så en brann eller et
+innbrudd på kontoret kan ramme både tjenesten og kopiene.</li>
 <li>Åpen kildekode, slik at alt over kan etterprøves.</li>
 </ul>
 

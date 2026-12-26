@@ -12,9 +12,10 @@ that number. A new version there needs its English text here (tests/test_legal_e
 from __future__ import annotations
 
 UPDATED = "23 December 2026"
+PRIVACY_UPDATED = "4 January 2027"
 
-DPA_VERSION = "3"
-DPA_VALID_FROM = "27 October 2026"
+DPA_VERSION = "4"
+DPA_VALID_FROM = "4 January 2027"
 
 
 def terms(email: str) -> str:
@@ -139,7 +140,7 @@ sends nothing and the visit is not counted. This applies to our own site and to 
 
 <h2>4. Who handles the data, and where</h2>
 <table>
-<tr><td><b>Datamynt AS</b></td><td>Runs the service on its own server in Oslo, Norway. No external hosting provider. Nightly backups are kept on our own machines in Oslo, at two addresses.</td></tr>
+<tr><td><b>Datamynt AS</b></td><td>Runs the service on its own server in Oslo, Norway. No external hosting provider. Nightly backups are kept on two of our own machines, both at our office in Oslo. There is no copy at another address.</td></tr>
 <tr><td><b>Stripe / Vipps</b></td><td>Payment</td></tr>
 <tr><td><b>Google Workspace</b></td><td>E-mail (support and service messages to customers)</td></tr>
 <tr><td><b>Google / Microsoft</b></td><td>Only if you choose to log in with them</td></tr>
@@ -289,7 +290,9 @@ and deleted every day, so visits cannot be linked from one day to the next.</td>
 <li>Login with a password (stored as a hash) or Google/Microsoft. Logins can be revoked, failed attempts are throttled, and
 no session lasts more than 30 days.</li>
 <li>Run on Datamynt’s own server in Oslo, without an external hosting provider.</li>
-<li>Nightly backups on Datamynt’s own machines in Oslo, at two addresses, with a test restore every night.</li>
+<li>Nightly backups on two of Datamynt’s own machines, both at its office in Oslo. The newest copy is test-restored
+automatically, normally every night. There is no copy at another address, so a fire or a break-in at the office can
+affect both the service and the backups.</li>
 <li>Open source, so that all of the above can be verified.</li>
 </ul>
 
