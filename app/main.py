@@ -1384,11 +1384,13 @@ def _site_footer(brand) -> str:
     if lang == "en":  # only pages that exist in English
         product = links(("/#product", "nav.product"), ("/#privacy", "nav.privacy"), ("/#pricing", "footer.link.pricing"))
         reading = links(("/sporsmal", "footer.link.faq"))
+        status = ""  # the status page is in Norwegian and only watches sporlos.no
     else:
         product = links(("/demo", "footer.link.demo"), ("/#priser", "footer.link.pricing"),
                         ("/google-analytics-alternativ", "footer.link.vs_ga"),
                         ("/integrasjoner", "footer.link.integrations"), ("/utviklere", "footer.link.api"))
         reading = links(("/sporsmal", "footer.link.faq"), ("/blogg", "footer.link.blog"))
+        status = f'<a class=foot-link href="https://status.sporlos.no" rel=noopener>{T("footer.link.status")}</a>'
     return (
         "<footer class=site><div class=wrap><div class=foot-top>"
         "<div class=foot-brand>" + _wordmark(brand) +
@@ -1400,7 +1402,7 @@ def _site_footer(brand) -> str:
         f"{product}</div>"
         f"<div><h3>{T('footer.resources')}</h3>"
         f"{reading}"
-        f'<a class=foot-link href="https://status.sporlos.no" rel=noopener>{T("footer.link.status")}</a>'
+        f"{status}"
         f'<a class=foot-link href="https://github.com/datamynt/sporlos" rel=noopener>{T("footer.link.source")}</a></div>'
         f"<div class=foot-duo><div><h3>{T('footer.contact')}</h3>"
         f'<a class=foot-link href="mailto:{brand.contact_email}">{brand.contact_email}</a>'
@@ -4811,6 +4813,16 @@ def _alias(to):
     return handler
 
 
+def _norwegian(page):
+    """A page that only exists in Norwegian: on trackless.digital, send the visitor to
+    sporlos.no instead of showing it under the English name."""
+    async def handler(request):
+        if brands.current() is brands.TRACKLESS:
+            return RedirectResponse(f"https://{brands.SPORLOS.domain}{request.url.path}", status_code=302)
+        return await page(request)
+    return handler
+
+
 async def robots(request):
     return PlainTextResponse(
         "User-agent: *\nAllow: /\nDisallow: /app\n\n"
@@ -4956,8 +4968,10 @@ def _devices_no(items: list[dict]) -> list[dict]:
 
 
 def _fmt_kr(cents: int, currency: str = "NOK") -> str:
-    """Øre → hele kroner for visning. Andre valutaer får koden som suffiks."""
-    return f"{_fmt_n(round(cents / 100))} {_t('fmt.kr') if currency == 'NOK' else currency}"
+    """Øre → hele kroner for visning. Andre valutaer får koden som suffiks.
+    English pages keep the cents when there are any: 3 x 49.50 is 148.50, not 148."""
+    amount = f"{cents / 100:,.2f}" if i18n.english() and round(cents) % 100 else _fmt_n(round(cents / 100))
+    return f"{amount} {_t('fmt.kr') if currency == 'NOK' else currency}"
 
 
 def _safe_filename(s: str) -> str:
@@ -5634,7 +5648,7 @@ def _verify_table(rollups, public_id=None):
         f"<h3>{badge}<span style='display:inline-flex;align-items:center;gap:.5rem'>"
         f"{_segl_badge(22)}{_t('verify.h3')}</span></h3>"
         f"{_t('verify.intro')}"
-        f"{rr or '<tr><td>' + _t('verify.empty') + '</td><td></td><td></td><td></td><td></td></tr>'}</table>"
+        f"{rr or '<tr><td colspan=5 style="white-space:normal;text-align:left">' + _t('verify.empty') + '</td></tr>'}</table>"
         f"{howto}"
     )
 
@@ -7310,9 +7324,8 @@ def seo_page(request):
     )
     setup = ""
     if not any_search:
-        setup = (
-            _t("seo.setup")
-        )
+        # Without a Google client there is no connect button on the site page to send people to.
+        setup = _t("seo.setup_off" if i18n.english() and not _HAS_GOOGLE else "seo.setup")
 
     return HTMLResponse(
         f"""<!doctype html><html lang={brand.lang}><meta charset=utf-8>
@@ -7346,7 +7359,7 @@ td.num b{{display:block;color:var(--ink);font-weight:700;font-variant-numeric:ta
 {setup}
 <div class=card>
 <table><tr><th>{_t('app.th_site')}</th><th>{_t('seo.th_clicks')}</th><th>{_t('search.th_views')}</th><th>Pos.</th><th>Bing</th><th>{_t('seo.th_ai')}</th></tr>
-{trows or '<tr><td>' + _t("seo.none") + '</td><td></td><td></td><td></td><td></td><td></td></tr>'}</table>
+{trows or '<tr><td colspan=6 style="text-align:left">' + _t("seo.none") + '</td></tr>'}</table>
 </div>
 {_t('seo.note')}
 </div>
@@ -7505,7 +7518,7 @@ routes = [
     Route("/databehandleravtale", databehandleravtale),
     Route("/app/dpa/accept", dpa_accept, methods=["POST"]),
     Route("/personvern", personvern),
-    Route("/google-analytics-alternativ", ga_alternativ),
+    Route("/google-analytics-alternativ", _norwegian(ga_alternativ)),
     Route("/demo", demo),
     Route("/p/{public_id}", public_dash),
     Route("/app/sites/public", site_public_toggle, methods=["POST"]),
@@ -7573,12 +7586,12 @@ routes = [
     Route("/invitasjon", invitation, methods=["GET", "POST"]),
     Route("/invitasjon/sso/{provider}", invitation_sso),
     Route("/utviklere", utviklere),
-    Route("/shopify", shopify_guide),
-    Route("/integrasjoner", integrasjoner),
-    Route("/integrasjoner/{slug}", platform_guide),
-    Route("/blogg", blogg_index),
-    Route("/blogg/rss.xml", blogg_rss),  # må stå FØR {slug}-ruta
-    Route("/blogg/{slug}", blogg_post),
+    Route("/shopify", _norwegian(shopify_guide)),
+    Route("/integrasjoner", _norwegian(integrasjoner)),
+    Route("/integrasjoner/{slug}", _norwegian(platform_guide)),
+    Route("/blogg", _norwegian(blogg_index)),
+    Route("/blogg/rss.xml", _norwegian(blogg_rss)),  # må stå FØR {slug}-ruta
+    Route("/blogg/{slug}", _norwegian(blogg_post)),
     Route("/api/v1/sites", api.sites),
     Route("/api/v1/sites", api.create_site, methods=["POST"]),
     Route("/api/v1/stats", api.stats),

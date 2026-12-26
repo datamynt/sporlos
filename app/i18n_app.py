@@ -821,6 +821,9 @@ TEXT: dict[str, tuple[str, str]] = {
     "seo.setup": (
         "<div class=card><b>Kom i gang med søkedata</b><p class=fine style=\"margin:.4rem 0 0\">Sporløs henter tallene fra Google Search Console og Bing Webmaster Tools og matcher automatisk mot nettstedene dine — ingen oppsett per nettsted.</p><ol class=fine style=\"margin:.5rem 0 0;padding-left:1.2rem\"><li>Sett <code>GSC_SERVICE_ACCOUNT</code> (service account-JSON) og/eller <code>BING_WEBMASTER_API_KEY</code> i miljøet.</li><li>Gi service-kontoens e-postadresse lesetilgang på hver property i Search Console.</li><li>Kjør <code>python -m app.manage seo-sync</code> (og legg den i daglig cron).</li></ol></div>",
         "<div class=card><b>Get started with search data</b><p class=fine style=\"margin:.4rem 0 0\">Trackless fetches the numbers from Google Search Console and Bing Webmaster Tools and matches them to your sites.</p><p class=fine style=\"margin:.5rem 0 0\">Open a site and connect Google Search Console in the “Search and AI” section.</p></div>"),
+    "seo.setup_off": (
+        "",  # Trackless only: sporlos.no shows seo.setup
+        "<div class=card><b>Search data is not connected</b><p class=fine style=\"margin:.4rem 0 0\">Numbers from Google Search Console and Bing cannot be connected in Trackless yet, so those columns stay empty. Visits sent by AI assistants are counted in the last column.</p></div>"),
     "seo.title": ("Sporløs — søk og KI på tvers", "Search and AI across sites — Trackless"),
     "seo.h1": ("Søk og KI på tvers", "Search and AI across sites"),
     "seo.lede": (

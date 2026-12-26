@@ -188,10 +188,22 @@ container; days already moved stay moved. Dry run (read only): `scripts/crawler_
 
 ## Opening trackless.digital
 Trackless runs in the same app as Sporløs and is picked by the Host header. It stays closed until the
-domain points here. On the day, in this order:
+domain points here. EU buyers without a VAT number are refused before 1 January 2027 (`OSS_FROM` in
+`app/vat.py`), so open on or after that date.
 
-1. DNS: A record for `trackless.digital` and `www.trackless.digital` to the server's public address.
-2. When the names resolve, add this to `/etc/caddy/Caddyfile`, run `caddy validate`, then reload:
+Before the day: the euro prices exist in Stripe live mode under the lookup keys
+`trackless_{liten,vekst,pro}_eur_month`, the live webhook also receives
+`checkout.session.async_payment_succeeded` and `checkout.session.async_payment_failed`, and the account
+numbers its invoices in one series (Stripe > Settings > Billing > Invoices), not one per customer.
+
+On the day, in this order. Do not start a step before the check of the one above it passes.
+
+1. **DNS.** A records for `trackless.digital` and `www.trackless.digital` to the server's public address.
+   Leave the MX and TXT records alone, mail is already running on the domain.
+   *Check:* `dig +short A trackless.digital @1.1.1.1` and the same for `www` answer with the address.
+   *Back out:* delete the two A records.
+2. **Caddy.** Copy `/etc/caddy/Caddyfile` to a dated backup, add this, run `sudo caddy validate --config
+   /etc/caddy/Caddyfile`, then `sudo systemctl reload caddy`:
    ```
    trackless.digital {
    	reverse_proxy localhost:8080
@@ -200,7 +212,17 @@ domain points here. On the day, in this order:
    	redir https://trackless.digital{uri} permanent
    }
    ```
-   Before the names resolve, Caddy would only collect failed certificate attempts.
-3. Google and Microsoft login need no new address: the provider only sees Datamynt ID's callback.
-4. `TRACKLESS_SITE_ID` in `.env` makes Trackless count its own visitors, and the privacy notice then says so.
-5. Make one real purchase and refund it. Check the invoice number, the VAT line and the receipt.
+   Not before the names resolve, or Caddy only collects failed certificate attempts.
+   *Check:* `curl -sI https://trackless.digital/` gives 200, `https://www.trackless.digital/` gives 301 to it,
+   and `https://sporlos.no/` still gives 200.
+   *Back out:* put the backup back and reload. Accounts and data are not touched.
+3. **Mail.** Create an account with an address of your own at another mail provider.
+   *Check:* the confirmation comes from `post@trackless.digital`, and "show original" says SPF, DKIM and DMARC
+   pass. A reply to it arrives.
+4. **Login.** Google and Microsoft login need no new address: the provider only sees Datamynt ID's callback.
+   *Check:* log in with each of them on `https://trackless.digital/login`.
+5. **Own numbers.** `TRACKLESS_SITE_ID` in `.env` makes Trackless count its own visitors, and the privacy
+   notice then says so. *Check:* your visit shows on the dashboard of that site.
+6. **One real purchase**, then a refund. *Check:* the invoice number follows the series, the VAT line is right
+   for the country, the receipt arrives, and `/app` shows the plan. Then cancel the plan.
+   *Back out:* if a purchase fails, back out step 2 until it is fixed.

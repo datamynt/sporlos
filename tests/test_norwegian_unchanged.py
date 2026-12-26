@@ -61,7 +61,7 @@ FINGERPRINTS = {
     "public": "4f11bca0c568edf2",
     "report": "c6cad808307b83c3",
     "search": "b994189e27f1280c",
-    "seo": "a77de8cd433cbe0f",
+    "seo": "855b631672dc328f",
     "share": "e513598b267f33df",
     "shell": "abf3e29aa94e3552",
     "site": "2194f978eeef0419",

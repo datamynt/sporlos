@@ -43,7 +43,7 @@ was switched on. For days before that there are only the totals (page views, vis
 <tr><td><code>GET /api/v1/breakdown</code></td><td>the full list per dimension: <code>prop=pages|sources|countries|regions|devices|browsers|os</code> (+ <code>limit</code>, at most 1000)</td></tr>
 <tr><td><code>GET /api/v1/goals</code></td><td>goals with conversion rate</td></tr>
 <tr><td><code>GET /api/v1/events</code></td><td>your own events</td></tr>
-<tr><td><code>GET /api/v1/ecommerce</code></td><td>e-commerce: orders and revenue per currency, best-selling products, revenue per source and per payment method (amounts in hundredths, øre for NOK)</td></tr>
+<tr><td><code>GET /api/v1/ecommerce</code></td><td>e-commerce: orders and revenue per currency, best-selling products, revenue per source and per payment method (amounts in hundredths: cents, pence or øre)</td></tr>
 <tr><td><code>GET /api/v1/bots</code></td><td>robots, AI crawlers and AI agents, counted on their own and never in the visitor numbers: hits per class, a top list of robots and the pages AI crawlers read</td></tr>
 <tr><td><code>GET /api/v1/anchors</code></td><td>sealed daily totals: sha256 hash and blockchain txid, which show that past numbers have not been changed afterwards</td></tr>
 </table>
@@ -58,15 +58,16 @@ measured data. Keys can be withdrawn on the dashboard at any time.</p>
 <p>Call <code>sporlos('purchase', …)</code> from the order confirmation, and you get revenue,
 orders, average order, best-selling products and revenue per source on the dashboard:</p>
 <pre>sporlos('purchase', {{
-  revenue: 1198,           // order total
-  currency: 'NOK',         // optional, NOK is the default
-  payment: 'vipps',        // optional payment method slug, e.g. vipps/stripe_card/klarna
+  revenue: 49.50,          // order total
+  currency: 'EUR',         // three-letter code, always send it
+  payment: 'stripe_card',  // optional payment method slug, e.g. stripe_card/paypal/klarna
   items: [
-    {{ name: 'Coffee beans 1 kg', qty: 2, price: 599 }}
+    {{ name: 'Coffee beans 1 kg', qty: 2, price: 24.75 }}
   ]
 }});</pre>
 <p class=muted>Only amount, currency, product name, quantity and, if you want, payment method (a short
-code like “vipps”, free text is rejected) are sent. We <b>never ask for an order ID or customer
+code like “paypal”, free text is rejected) are sent. <b>Always send the currency</b>: an amount without
+one is counted as Norwegian kroner (NOK). We <b>never ask for an order ID or customer
 data</b>, and there are no fields for them. Do not send order numbers or personalised product names
 (engravings and the like) in the name field. Make the call once per completed order, for example only
 when the payment sends the customer back with a confirmation, not every time the receipt page is shown.

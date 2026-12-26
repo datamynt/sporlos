@@ -78,9 +78,9 @@ def _plans(brand) -> str:
                 f'<td>{views}<small>{sites}</small><td><a href="{href}" aria-label="{cta}: {name}">{cta}</a></tr>')
     p = pricing.PLAN_EUR_CENTS
     return (
-        row("Small", p["liten"], "10,000 page views", "1 site", "/signup?plan=liten", "Try free")
-        + row("Growth", p["vekst"], "100,000 page views", "10 sites", "/signup?plan=vekst", "Try free")
-        + row("Pro", p["pro"], "1 million page views", "15 sites", "/signup?plan=pro", "Try free")
+        row("Small", p["liten"], "10,000 page views", "1 site", "/signup", "Try free")
+        + row("Growth", p["vekst"], "100,000 page views", "10 sites", "/signup", "Try free")
+        + row("Pro", p["pro"], "1 million page views", "15 sites", "/signup", "Try free")
         + row("Agency", None, "Your volume", f"from {pricing.BYRA_FROM_SITES} sites",
               f"mailto:{brand.contact_email}?subject=Agency%20plan", "Contact us")
     )
@@ -135,7 +135,7 @@ main.lp .kp{grid-template-columns:1fr 1fr}main.lp .kp div:nth-child(3){border-le
 main.lp .g3{grid-template-columns:1fr}main.lp .g3>div{border-left:0;border-top:1px solid var(--line)}main.lp .g3>div:first-child{border-top:0}main.lp .note{right:auto;left:16px;transform:none;top:8px}main.lp .ch{padding-top:44px}main.lp .ch svg{height:130px}
 main.lp .pan{padding:20px 18px}main.lp .days div{grid-template-columns:5.6em 1fr}main.lp .days span:last-child{display:none}
 main.lp .pl tr{display:grid;grid-template-columns:1fr auto;padding:16px 0;border-bottom:1px solid var(--line)}main.lp .pl td,main.lp .pl th{border:0;padding:3px 0}main.lp .pl td:nth-child(2){text-align:right}main.lp .pl td:last-child{text-align:right}}
-main.lp a{text-underline-offset:.2em}main.lp a:not(.btn){color:inherit}
+main.lp{overflow-x:clip}main.lp a{text-underline-offset:.2em}main.lp a:not(.btn){color:inherit}
 :root[data-theme="dark"] main.lp .ink{filter:invert(1) hue-rotate(180deg)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]) main.lp .ink{filter:invert(1) hue-rotate(180deg)}}
 footer.site{margin-top:0}
